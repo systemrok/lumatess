@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en" data-help-edition="web">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#10171c">
+  <link rel="icon" type="image/svg+xml" href="lumatess-mark.svg">
+  <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="studio-factory.css">
+  <title>Lumatess</title>
+</head>
+<body>
+  <header class="bar">
+    <div class="header-toolbar">
+      <a href="#lamp" class="brand"><img src="lumatess-mark.svg" class="mark" width="40" height="40" alt="">Lumatess</a>
+      <div class="device-actions">
+        <select id="active-device" aria-label="Device"><option value="" disabled selected>Not connected</option></select>
+        <div class="power-control">
+          <button id="device-power" type="button" aria-label="Turn device off" aria-pressed="false" disabled>Off</button>
+          <button id="device-resume" type="button" aria-label="Turn device on" title="Resume the last acknowledged mode" aria-pressed="false" disabled>On</button>
+        </div>
+        <div class="header-level"><label for="header-brightness">Brightness</label><output aria-hidden="true" for="header-brightness" id="level-readout">255</output>
+          <input type="range" id="header-brightness" min="0" max="255" step="1" value="255"></div>
+      </div>
+    </div>
+    <nav aria-label="Main">
+      <div id="control-mode" role="tablist" aria-label="Pages">
+        <button type="button" role="tab" id="tab-lamp" aria-current="page" aria-selected="true" aria-controls="panel-lamp" tabindex="0" value="lamp"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6m-5 3h4m-5-6c0-2-3-3-3-7a6 6 0 0 1 12 0c0 4-3 5-3 7z"/></svg>Lamp</button>
+        <button type="button" role="tab" id="tab-clock" aria-selected="false" aria-controls="panel-clock" tabindex="-1" value="clock"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Clock</button>
+        <button type="button" role="tab" id="tab-music" aria-selected="false" aria-controls="panel-music" tabindex="-1" value="music"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/></svg>Music</button>
+        <button type="button" role="tab" id="tab-animation" aria-selected="false" aria-controls="panel-animation" tabindex="-1" value="animation"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>Animation</button>
+        <button type="button" role="tab" id="tab-weather" aria-selected="false" aria-controls="panel-weather" tabindex="-1" value="weather"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 18a4 4 0 1 1 1-7.9 6 6 0 0 1 11.5 1.3A3.4 3.4 0 0 1 18 18Z"/></svg>Weather</button>
+        <button type="button" role="tab" id="tab-settings" aria-controls="device" aria-selected="false" tabindex="-1" value="settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h6m5 0h5M4 17h10m5 0h1"/><circle cx="12" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg>Settings</button>
+      </div>
+    </nav>
+    <div class="header-status" id="header-status" data-state="idle">
+      <span class="tag">Status</span><span class="status-indicator" aria-hidden="true"></span>
+      <span id="power-status" role="status" aria-live="polite" aria-atomic="true"></span>
+      <span id="selection-mode" aria-live="polite"></span>
+      <button type="button" id="status-details" aria-haspopup="dialog" aria-controls="status-dialog" hidden>Details</button>
+    </div>
+    <dialog id="status-dialog" aria-labelledby="status-title" aria-describedby="status-reason">
+      <h2 id="status-title">Device status</h2><p id="status-reason"></p>
+      <button type="button" id="status-close" autofocus>Close</button>
+    </dialog>
+  </header>
+  <main>
+    <section id="control" class="collection" aria-label="Control">
+      <div class="mode-controls">
+        <article class="tool-card" data-mode-panel="lamp" id="panel-lamp" role="tabpanel" aria-labelledby="tab-lamp">
+          <div class="lamp-editor">
+            <figure class="cube-study lamp-study"><div id="lamp-cube" class="bloom-stage" role="img" aria-label="Lamp illustration"></div></figure>
+            <div id="lamp-wheel" role="slider" tabindex="0" aria-label="Color" aria-valuemin="0" aria-valuemax="359" aria-valuenow="25" aria-describedby="lamp-wheel-help"><span class="lamp-cursor"></span></div>
+            <p id="lamp-wheel-help" class="visually-hidden">Drag around for hue and inward for lighter tints. Left and right arrows change hue; up and down change saturation.</p>
+          </div>
+          <section class="lamp-library" aria-labelledby="lamp-favorites-title">
+            <div class="lamp-line"><h2 id="lamp-favorites-title">Favorites <small id="lamp-count">0 / 6</small></h2><button id="lamp-favorite-toggle" type="button">Save</button></div>
+            <div id="lamp-favorites" role="group" aria-label="Six color favorites"></div>
+            <p id="lamp-notice" role="status"></p><button type="button" id="lamp-undo" hidden>Undo</button>
+            <p id="lamp-storage-warning" hidden>Storage is unavailable. Favorites last only until you close this page.</p>
+          </section>
+        </article>
+        <article class="studio-factory preset-gallery" data-mode-panel="clock" id="panel-clock" role="tabpanel" aria-labelledby="tab-clock" hidden>
+          <div class="preset-heading"><h2>Clock faces</h2><span id="control-clock-count"></span></div>
+          <div id="control-face" class="factory-grid preset-picker" role="group" aria-label="Clock face"></div>
+          <div class="preset-settings">
+            <p id="control-clock-hint" class="hint" hidden></p>
+            <div class="clock-sample"><span id="control-clock-dial" aria-hidden="true" hidden><i></i><b></b></span><time id="control-clock-time"></time></div>
+          </div>
+        </article>
+        <article class="studio-factory preset-gallery" data-mode-panel="music" id="panel-music" role="tabpanel" aria-labelledby="tab-music" hidden>
+          <div class="preset-heading"><h2>Music effects</h2><span id="control-music-count"></span></div>
+          <div id="control-effect" class="factory-grid preset-picker" role="group" aria-label="Visualizer effect"></div>
+          <div class="preset-settings">
+            <div class="preset-ranges">
+              <div><div class="preset-line"><label for="control-sensitivity">Microphone sensitivity</label><output id="control-sensitivity-value" for="control-sensitivity">50</output></div>
+                <input type="range" id="control-sensitivity" min="0" max="100" value="50"></div>
+            </div>
+            <p id="control-music-hint" class="hint" hidden></p>
+          </div>
+        </article>
+        <article class="tool-card weather-card" id="panel-weather" data-mode-panel="weather" role="tabpanel" aria-labelledby="tab-weather" hidden>
+          <label for="weather-query">Find a city</label>
+          <input type="search" id="weather-query" disabled maxlength="100" placeholder="Enter at least 3 characters" aria-controls="weather-menu" autocomplete="off">
+          <div id="weather-menu" hidden>
+            <small id="weather-total" role="status"></small>
+            <ul id="weather-matches" aria-label="Matching cities"></ul>
+            <div class="weather-actions" id="weather-pages" hidden><button type="button" id="weather-prev" disabled>Previous</button><button type="button" id="weather-next" disabled>Next</button></div>
+          </div>
+          <div class="weather-summary">
+          <figure class="cube-study"><div id="weather-cube" class="bloom-stage" role="img" aria-label="Weather preview unavailable"></div></figure>
+          <div class="weather-reading" aria-live="polite"><h2 id="weather-location" tabindex="-1"></h2><p id="weather-desc"></p><p id="weather-pattern"></p><strong id="weather-temp"></strong><p id="weather-rh"></p><time id="weather-time"></time></div>
+          </div>
+          <div class="weather-options"><fieldset><legend>Temperature unit</legend><label><input type="radio" name="weather-unit" value="C"> °C</label><label><input type="radio" name="weather-unit" value="F" checked> °F</label></fieldset>
+            <button type="button" id="weather-apply" disabled>Use Weather mode</button></div>
+          <p id="weather-hint" class="hint"></p>
+        </article>
+        <section data-mode-panel="animation" id="panel-animation" role="tabpanel" aria-labelledby="tab-animation" hidden>
+          <div class="preset-heading">
+            <h2>Animations</h2>
+            <div class="picker-choices">
+              <select id="library-collection" aria-label="Animation collection" aria-controls="factory-tools originals-library">
+                <option value="factory">Factory</option>
+                <option value="originals">New</option>
+              </select>
+              <select id="factory-category" aria-label="Factory category" aria-controls="factory-tools">
+                <option value="">All categories</option>
+              </select>
+              <span id="library-count" role="status"></span>
+            </div>
+          </div>
+          <div id="factory-tools"></div>
+          <section id="originals-library" class="studio-factory" aria-label="New" hidden></section>
+        </section>
+      </div>
+    </section>
+
+    <section id="device" class="collection" hidden role="tabpanel" aria-labelledby="tab-settings">
+      <div id="device-tools"></div>
+    </section>
+
+  </main>
+  <footer class="app-footer">
+    <span class="app-version">v1.0.0-beta.2</span>
+    <a id="platform-help-open" href="#platform-help" aria-haspopup="dialog" aria-controls="platform-help" hidden>Help</a>
+    <a href="https://github.com/systemrok/lumatess">GitHub</a>
+  </footer>
+  <dialog id="platform-help" aria-labelledby="platform-help-title">
+    <button type="button" autofocus>Close</button>
+    <article tabindex="-1"></article>
+  </dialog>
+  <script type="module" src="platform-help.js"></script>
+  <script type="module" src="studio.js"></script>
+  <script type="module" src="setup-wizard.js"></script>
+</body>
+</html>

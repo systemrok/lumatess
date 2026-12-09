@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="224" height="166" viewBox="0 0 224 166" fill="none" stroke-linejoin="round" stroke-linecap="round">
+  <!-- Project the enclosure half a voxel beyond the outer LED centers. -->
+  <path d="M31.2 42.2 72.8 11.8H192.8V123.8L151.2 154.2H31.2Z" stroke="#8898a3" stroke-opacity=".55" stroke-width="1"/>
+  <path d="M31.2 42.2H151.2V154.2M151.2 42.2 192.8 11.8" stroke="#73828c" stroke-opacity=".42" stroke-width=".85"/>
+</svg>

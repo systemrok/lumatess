@@ -1,0 +1,4 @@
+*.h text eol=lf
+# Preserve the exact upstream license bytes checked by the packaging hash.
+# Preserve upstream whitespace as well as its mixed line endings.
+LICENSE -text -whitespace

@@ -1,0 +1,6 @@
+title Orbit and moving bars
+loop 64
+tick 80
+plot #11aaff x=(t*(i+1))/8 y=i z=7-i
+plot #ffc423 x=rimx(t+i) y=(t+i)/3 z=rimz(t+i)
+plot #d52242 x=((65535+i)%11) y=(0-t)/7 z=(40000*3)%13

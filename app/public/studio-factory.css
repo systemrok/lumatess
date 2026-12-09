@@ -1,0 +1,66 @@
+/* Keep the shared header aligned when changing destinations. */
+:root { scrollbar-gutter:stable; }
+.mode-controls .preset-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; min-height:54px; }
+.mode-controls .preset-heading h2 { margin:0; font-size:17px; line-height:1.2; font-weight:650; letter-spacing:-.02em; }
+.picker-choices { display:flex; align-items:center; justify-content:flex-end; min-width:0; gap:6px; }
+.collection .picker-choices select { width:auto; max-width:12em; min-height:32px; border:1px solid var(--line); border-radius:5px; padding:5px; background:var(--paper); font:13px 'Segoe UI',sans-serif; }
+.preset-heading > span, #library-count { flex:none; color:var(--mut); font:12px Consolas,monospace; }
+.studio-factory { min-width:0; }
+.studio-factory .factory-credit { display:block; margin:10px 0; color:var(--mut); font-size:12px; }
+/* Use explicit tracks, including for sparse grids. All rows belong to the page. */
+.factory-grid { display:grid; grid-template-columns:repeat(var(--picker-cols,6),minmax(0,1fr)); grid-auto-rows:var(--picker-row,144px); gap:10px; align-content:start; padding:4px 0; }
+.factory-grid > button { display:grid; grid-template:minmax(0,1fr) 40px / minmax(0,1fr); min-width:0; padding:0; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--paper); text-align:left; }
+.factory-grid > button[aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+.factory-grid :is(.factory-image,.preset-art) { position:relative; display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center; min-height:0; overflow:hidden; isolation:isolate; background:radial-gradient(ellipse at 50% 68%,#16292f,#0e191e 72%); }
+.factory-grid :is(.factory-image,.preset-art) :is(img,svg) { display:block; width:95%; height:90%; object-fit:contain; }
+/* Bloom previews include their own three-quarter enclosure and gallery background. */
+.factory-grid .factory-image { background:#0e191e; }
+.factory-grid .factory-image img { width:100%; height:100%; object-fit:contain; mix-blend-mode:normal; }
+.factory-grid .preset-caption { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:4px; padding:0 10px; border-top:1px solid #ffffff09; font:600 14px/16px 'Segoe UI',sans-serif; overflow-wrap:anywhere; }
+.preset-caption :is(b,strong) { font-weight:inherit; }
+.preset-check { flex:none; width:14px; color:var(--accent); }
+.factory-grid button:not([aria-pressed=true]) .preset-check { visibility:hidden; }
+/* Out-of-flow artwork otherwise has zero intrinsic width on a start-aligned button. */
+.preset-picker .preset-art { align-self:stretch; justify-self:stretch; position:relative; min-height:0; overflow:hidden; background:#080b0d; }
+.preset-picker .preset-art img { position:absolute; top:0; left:0; width:100%; height:100%; object-fit:contain; pointer-events:none; }
+.factory-card[data-previewing]:not([aria-pressed=true]) { border-color:#89afad; }
+.factory-grid .factory-card:focus-visible { outline:2px solid #a1e9da; outline-offset:2px; }
+.factory-grid .factory-card[aria-disabled=true] { cursor:not-allowed; }
+.factory-grid .factory-card[aria-disabled=true] .preset-caption { color:var(--mut); }
+.studio-factory .factory-detail-stage { position:relative; isolation:isolate; display:grid; place-items:center; width:100%; aspect-ratio:224/166; background:#0e191e; }
+
+.studio-factory .factory-detail-stage img { display:block; width:100%; height:100%; min-height:0; object-fit:contain; }
+.studio-factory .factory-missing { color:#a1b3b8; padding:6px; text-align:center; font:12px/1.5 'Segoe UI',sans-serif; }
+.studio-factory .factory-retry { margin-block:3px 12px; }
+#originals-library .factory-detail-head { margin-bottom:12px; }
+.studio-factory .factory-dialog { width:min(32rem,calc(100% - 2rem)); max-width:100%; max-height:calc(100% - 2rem); overflow:auto; overscroll-behavior:contain; padding:clamp(15px,3vw,24px); border:1px solid #52676a; color:var(--fg); background:#142026; }
+.studio-factory .factory-dialog::backdrop { background:#05090ccd; }
+.studio-factory .factory-detail-head { display:flex; align-items:start; justify-content:space-between; gap:12px; }
+.studio-factory .factory-detail-head h3 { margin:0; color:var(--fg); font-size:clamp(23px,3vw,31px); line-height:1.15; letter-spacing:-.035em; overflow-wrap:anywhere; }
+.studio-factory .factory-dialog p { margin:8px 0; color:var(--mut); font-size:14px; }
+.studio-factory .factory-dialog .factory-detail-group { margin:0 0 12px; }
+.studio-factory .factory-detail-stage { max-height:40vh; overflow:hidden; }
+.studio-factory .factory-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:14px 0; }
+.studio-factory .factory-actions a { font-size:14px; }
+.studio-factory .factory-motion-status { font-size:13px; }
+.studio-factory .factory-motion-status:empty { display:none; }
+.studio-factory .factory-dialog dl { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:4px 12px; font-size:13px; }
+.studio-factory .factory-frames { max-height:min(45vh,30rem); overflow:auto; padding:10px; background:#0e191e; border:1px solid var(--line); line-height:1.55; }
+.studio-factory .factory-dialog h4 { margin:12px 0 4px; }
+.studio-factory .factory-dialog dt { color:var(--mut); }
+.studio-factory .factory-dialog dd { margin:0; overflow-wrap:anywhere; }
+.studio-factory .factory-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
+@media (max-width:1000px) { .factory-grid { --picker-cols:4; } }
+@media (max-width:680px) {
+  .factory-grid { --picker-cols:3; --picker-row:130px; }
+  .mode-controls .preset-heading h2 { font-size:15px; }
+  .collection .picker-choices select { max-width:10em; }
+}
+@media (max-width:480px) {
+  .factory-grid { --picker-cols:2; --picker-row:124px; }
+  .factory-grid .preset-caption { padding-inline:8px; }
+  .mode-controls .preset-heading { min-height:52px; }
+  .mode-controls .preset-heading h2 { font-size:14px; }
+  .collection .picker-choices select { max-width:8.5em; padding-inline:2px; font-size:12px; }
+  .preset-heading > span, #library-count { font-size:11px; }
+}

@@ -1,0 +1,26 @@
+name: Source checks
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Check the complete indexed tree for private files
+        run: python3 -B tools/check-public-tree.py
+      - name: Exercise the public-tree guard
+        run: python3 -B test/test_public_tree.py
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Check generated Help without rewriting it
+        run: node tools/build-platform-guides.mjs --check
+      # Explicit files only: broad discovery can bring in package or host tests.
+      - name: Run offline source tests
+        run: >-
+          node --test --test-reporter=spec
+          test/beta-source.test.js test/mode-command-drafts.test.js test/platform-guide-content.test.js
+          test/release-pack.test.js test/studio-scene.test.js test/weather-pattern.test.js

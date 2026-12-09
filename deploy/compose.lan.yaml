@@ -1,0 +1,11 @@
+# Opt-in override for native Linux Docker only. See deploy/README.md.
+services:
+  lumatess:
+    network_mode: host
+    ports: !reset []
+    environment:
+      LUMATESS_HOST: ${LUMATESS_LAN_IP:?Set the private IPv4 address assigned to the host LAN bridge}
+      LUMATESS_PUBLIC_ORIGIN: http://${LUMATESS_LAN_IP:?Set the host LAN IPv4}:5177
+      LUMATESS_LAN_BRIDGE: ${LUMATESS_LAN_BRIDGE:?Set the physical-uplink LAN bridge name}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

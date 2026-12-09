@@ -1,0 +1,8 @@
+<form id="model-settings-form" autocomplete="off"><fieldset id="provider-fields" disabled>
+<label class="field">Provider URL <input type="url" id="provider-url" required></label>
+<label class="field" id="provider-manual">Model ID <input id="provider-id" required></label>
+<label class="field" id="provider-model-list" hidden>Model <select id="provider-models"></select></label>
+<label class="field">API key <input id="provider-key" type="password" autocomplete="new-password"></label>
+<p id="key-status"></p><label id="clear-key-row" hidden><input id="clear-key" type="checkbox"> Clear saved key</label>
+<div class="action-row"><button type="button" id="provider-load">Load models</button><button type="button" id="provider-test">Test connection</button><button type="submit">Save settings</button><button type="button" id="provider-reset">Restore defaults</button></div>
+</fieldset><p id="models-status" role="status"></p><p id="provider-test-status" role="status"></p><p id="settings-status" role="status"></p></form>

@@ -1,0 +1,156 @@
+{
+  "presets": [
+    {
+      "slug": "lifting",
+      "mode": "clock",
+      "id": 5390,
+      "version": 6,
+      "size": 10164,
+      "sha256": "37c8caf8ae544ca20cbac3ae21848fb542d690916ea5fb55b0c5555ea2b2493d"
+    },
+    {
+      "slug": "motion",
+      "mode": "clock",
+      "id": 4864,
+      "version": 4,
+      "size": 2668,
+      "sha256": "4703da357782a63af33b9c9ef1fe446e877cb3a801c3c4829f71073b0bd1a4f5"
+    },
+    {
+      "slug": "sand-min",
+      "mode": "clock",
+      "id": 3791,
+      "version": 4,
+      "size": 16080,
+      "sha256": "8d98f57188ef83e6f50ea8e5f018cb2bfecac9a12b8045bd8f4710bb0b762f90"
+    },
+    {
+      "slug": "sand",
+      "mode": "clock",
+      "id": 3790,
+      "version": 4,
+      "size": 16084,
+      "sha256": "30c881b521faa192e514cfabea06ddbe8ea93fc1ffb41daa084af3b12ce6e6cd"
+    },
+    {
+      "slug": "analog",
+      "mode": "clock",
+      "id": 3788,
+      "version": 5,
+      "size": 66300,
+      "sha256": "7ba566470006ad50312197e6610be12992734cb84e8813ef3a6f54adfefa63b1"
+    },
+    {
+      "slug": "digital",
+      "mode": "clock",
+      "id": 3789,
+      "version": 4,
+      "size": 66540,
+      "sha256": "4f1b49282f9cc5bf5fdcd240c73a83de6e01107891bc5cd64bef1901d7f20f19"
+    },
+    {
+      "slug": "rotation",
+      "mode": "clock",
+      "id": 1555,
+      "version": 8,
+      "size": 17156,
+      "sha256": "5d5183fb748001f5cb5419ec7da3e2b02dae53e277ce0806daa776e5c82700aa"
+    },
+    {
+      "slug": "glow",
+      "mode": "music",
+      "id": 5684,
+      "version": 6,
+      "size": 2308,
+      "sha256": "8f201ce9bd812392427738b29fee56190c119196b7dc3ce8842be43c75534953"
+    },
+    {
+      "slug": "illusion",
+      "mode": "music",
+      "id": 5606,
+      "version": 6,
+      "size": 4364,
+      "sha256": "79ddcab594dec76a37a14791afd9fbb4effe8aff8dea1057e91eb8ab7cb7700f"
+    },
+    {
+      "slug": "block",
+      "mode": "music",
+      "id": 5551,
+      "version": 7,
+      "size": 7612,
+      "sha256": "96b75e50518952fb259175ba552953944193a83f05f62d48345fd3e00b0f7f3b"
+    },
+    {
+      "slug": "ripple",
+      "mode": "music",
+      "id": 5455,
+      "version": 6,
+      "size": 2300,
+      "sha256": "22180bc9541b837f86ea085f9c3238af618aa01c5a6fb50ac43f922331758080"
+    },
+    {
+      "slug": "soundtrack",
+      "mode": "music",
+      "id": 3554,
+      "version": 4,
+      "size": 1848,
+      "sha256": "55a5a76a910d04c21d51c71e230e3bea43af2157472b190cb7c3e26eee473660"
+    },
+    {
+      "slug": "sparks",
+      "mode": "music",
+      "id": 2251,
+      "version": 5,
+      "size": 3752,
+      "sha256": "3a898cc7b005c3d7b9d79ba8b4843d76def1b16bca96ccd2623d850cd8643ed7"
+    },
+    {
+      "slug": "color-spectrum",
+      "mode": "music",
+      "id": 1619,
+      "version": 6,
+      "size": 2384,
+      "sha256": "881155347968a3aac3b2dbebe2f443f4e6bb7eeded6f09c44a019f4b34630997"
+    },
+    {
+      "slug": "spectrum",
+      "mode": "music",
+      "id": 1622,
+      "version": 9,
+      "size": 1932,
+      "sha256": "6196ca9397f29ba58652b67b733596275d0a278b225a0faca49f8a9f8315f050"
+    },
+    {
+      "slug": "column",
+      "mode": "music",
+      "id": 1620,
+      "version": 7,
+      "size": 1752,
+      "sha256": "4988356d96397479330d4eb0c416f134ee69d40bb6732836009f1b0c5063a854"
+    },
+    {
+      "slug": "heartbeat",
+      "mode": "music",
+      "id": 2244,
+      "version": 4,
+      "size": 9616,
+      "sha256": "104e2b0e8b6989317a1294bac8e96d07ac6044d6669808784031b7b25d6c3589"
+    },
+    {
+      "slug": "seesaw",
+      "mode": "music",
+      "id": 1621,
+      "version": 5,
+      "size": 3400,
+      "sha256": "a05d59fbed6bbf370a3db7dcc6f65fda2c46d981d94f77294cf95899c0d2b780"
+    },
+    {
+      "slug": "box",
+      "mode": "music",
+      "id": 1623,
+      "version": 5,
+      "size": 1288,
+      "sha256": "f1a4ccca7a1ae2c683c566b85e94496ffb507fedbeb4e50a644e8d138d01423f"
+    }
+  ]
+}

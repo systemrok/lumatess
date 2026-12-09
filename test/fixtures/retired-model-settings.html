@@ -1,0 +1,24 @@
+    <section id="settings" class="collection" hidden aria-labelledby="settings-title">
+      <h1 id="settings-title" class="visually-hidden">Settings</h1>
+      <p>Set up a model to unlock Create.</p>
+      <div class="tool-grid settings-grid">
+        <form id="model-settings-form" class="tool-card" autocomplete="off">
+          <h2>Model API</h2>
+          <fieldset id="provider-fields" disabled>
+            <label class="field" for="provider-url">API base URL<input id="provider-url" type="url" placeholder="http://127.0.0.1:1234/v1" maxlength="2048" required></label>
+            <label class="field" for="provider-key">API key <span class="hint">· optional</span><input id="provider-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="Enter an API key"></label>
+            <p id="key-status" class="hint"></p>
+            <p class="hint">On a plain HTTP LAN page, a key you enter travels to the Studio server unencrypted. Use HTTPS for API keys, or leave the field blank for a keyless provider.</p>
+            <label class="check-field" id="clear-key-row" hidden><input type="checkbox" id="clear-key"> Remove the current key</label>
+            <button type="button" id="provider-load">Load models</button>
+            <p id="models-status" class="hint" role="status"></p>
+            <label class="field" id="provider-model-list" for="provider-models" hidden>Available models<select id="provider-models" disabled></select></label>
+            <label class="field" id="provider-manual" for="provider-id">Model ID<input id="provider-id" placeholder="Enter a model ID manually" maxlength="256" required></label>
+            <div class="action-row"><button type="submit" class="primary">Save settings</button><button type="button" id="provider-test">Test connection</button><button type="button" id="provider-reset">Restore server defaults</button></div>
+          </fieldset>
+          <p id="provider-test-status" role="status" aria-live="polite"></p>
+          <p id="settings-status" class="panel-status" role="status" aria-live="polite">Loading configuration…</p>
+        </form>
+        <aside class="tool-card notes"><div class="micro">Connection notes</div><h2>Where your scene goes</h2><p>Enter the OpenAI-compatible API base, including its path (usually <code>/v1</code>). If trusted LAN providers are enabled, use the provider’s private IPv4 address and leave the API key blank. Use HTTPS for remote providers that require a key.</p><p>Saved keys are stored in plaintext on this server and used only for the matching API URL.</p></aside>
+      </div>
+    </section>

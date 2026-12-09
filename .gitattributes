@@ -1,0 +1,8 @@
+* text=auto
+*.bin -text
+/app/resources/mode-pack/manifest.json -text
+/app/resources/mode-pack/records/*/binaryByte.stored binary
+*.webp -text
+/app/public/preset-previews/*.png -text
+/tools/preset-previews.json text eol=lf
+/app/resources/factory-pack/originals/* -text

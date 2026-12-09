@@ -1,0 +1,47 @@
+name: Mac universal preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          python -m pip install 'Pillow==11.3.0'
+          python platforms/desktop/build_macos.py stage "$RUNNER_TEMP/stage"
+          for arch in arm64 x64; do
+            asset="electron-v45.6.1-darwin-$arch.zip"
+            curl -fsSL --retry 2 "https://github.com/electron/electron/releases/download/v45.6.1/$asset" -o "$RUNNER_TEMP/$asset"
+          done
+          python platforms/desktop/build_macos.py build "$RUNNER_TEMP/stage" "$RUNNER_TEMP" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumatess-macOS-universal
+          path: dist/
+          retention-days: 7
+          compression-level: 0
+  native-launch:
+    needs: build
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix: {runner: [macos-15-intel, macos-15]}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with: {name: Lumatess-macOS-universal, path: dist}
+      - run: |
+          cd dist && shasum -a 256 -c SHA256SUMS && cd ..
+          python -m pip install 'playwright==1.65.3'
+          python platforms/desktop/check_macos_zip.py dist/Lumatess-*-macOS-universal.zip
+          python platforms/desktop/test_macos_native.py dist/Lumatess-*-macOS-universal.zip

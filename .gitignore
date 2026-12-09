@@ -1,0 +1,9 @@
+/data/
+/node_modules/
+/artifacts/
+/dist/
+.env
+.env.*
+*.log
+
+__pycache__/

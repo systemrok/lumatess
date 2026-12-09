@@ -1,0 +1,18 @@
+services:
+  lumatess:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "127.0.0.1:5177:5177"
+    environment:
+      PORT: 5177
+      LUMATESS_HOST: 0.0.0.0
+      LUMATESS_MODEL_HTTP_BASE: ${LUMATESS_MODEL_HTTP_BASE:-}
+      LUMATESS_MODEL_URL: ${LUMATESS_MODEL_URL:-}
+      LUMATESS_MODEL: ${LUMATESS_MODEL:-}
+      LUMATESS_MODEL_KEY: ${LUMATESS_MODEL_KEY:-}
+      TITTLE_DATA_DIR: /app/data
+    volumes:
+      - ../data:/app/data
+    restart: unless-stopped

@@ -1,0 +1,10 @@
+# A red beacon sits behind a blue drop at the top/back corner. The drop
+# descends one level per two steps and is absent for its ninth state.
+title Beacon and firefly
+loop 18
+tick 120
+point 7 7 7 213 47 63
+fall 7 7 2 1 43 132 255
+# The amber firefly visits three corners, holding each for two steps.
+# It is drawn last, so it masks the beacon whenever they meet.
+path 2 1 255 183 17 7,7,7;0,0,0;0,7,0
