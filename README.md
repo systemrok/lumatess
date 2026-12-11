@@ -1,4 +1,4 @@
-<h1 align="center"><img src=".github/docs/prism-tile.svg" alt="" width="56" align="absmiddle"> Lumatess</h1>
+<h1 align="center"><img src=".github/docs/lumatess-header.svg" alt="Lumatess — Open source apps for the Tittle light cube" width="1200"></h1>
 
 <p align="center">
   <a href="LICENSE"><img alt="software license: MIT" src="https://img.shields.io/badge/software%20license-MIT-27826d?style=flat"></a>
