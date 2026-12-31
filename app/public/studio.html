@@ -16,11 +16,13 @@
       <div class="device-actions">
         <select id="active-device" aria-label="Device"><option value="" disabled selected>Not connected</option></select>
         <div class="power-control">
-          <button id="device-power" type="button" aria-label="Turn device off" aria-pressed="false" disabled>Off</button>
-          <button id="device-resume" type="button" aria-label="Turn device on" title="Resume the last acknowledged mode" aria-pressed="false" disabled>On</button>
+          <button id="device-power" type="button" aria-label="Turn device off" aria-pressed="false" disabled><span>Off</span></button>
+          <button id="device-resume" type="button" aria-label="Turn device on" title="Resume the last acknowledged mode" aria-pressed="false" disabled><span>On</span></button>
         </div>
-        <div class="header-level"><label for="header-brightness">Brightness</label><output aria-hidden="true" for="header-brightness" id="level-readout">255</output>
-          <input type="range" id="header-brightness" min="0" max="255" step="1" value="255"></div>
+        <div class="header-level">
+          <span class="sun-track" aria-hidden="true"><span class="sun-fill"></span><span class="sun-path"><span class="sun-thumb"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.7"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2.2 2.2m9.6 9.6L19 19M5 19l2.2-2.2m9.6-9.6L19 5"/></svg></span></span></span>
+          <input type="range" id="header-brightness" aria-label="Brightness" aria-valuetext="100%" min="0" max="255" step="1" value="255">
+        </div>
       </div>
     </div>
     <nav aria-label="Main">
@@ -69,7 +71,16 @@
           </div>
         </article>
         <article class="studio-factory preset-gallery" data-mode-panel="music" id="panel-music" role="tabpanel" aria-labelledby="tab-music" hidden>
-          <div class="preset-heading"><h2>Music effects</h2><span id="control-music-count"></span></div>
+          <div class="preset-heading">
+            <h2>Music effects</h2>
+            <div class="picker-choices">
+              <select id="control-music-collection" aria-label="Music collection" aria-controls="control-effect">
+                <option value="factory">Factory</option>
+                <option value="new">New</option>
+              </select>
+              <span id="control-music-count" role="status"></span>
+            </div>
+          </div>
           <div id="control-effect" class="factory-grid preset-picker" role="group" aria-label="Visualizer effect"></div>
           <div class="preset-settings">
             <div class="preset-ranges">
@@ -91,7 +102,7 @@
           <figure class="cube-study"><div id="weather-cube" class="bloom-stage" role="img" aria-label="Weather preview unavailable"></div></figure>
           <div class="weather-reading" aria-live="polite"><h2 id="weather-location" tabindex="-1"></h2><p id="weather-desc"></p><p id="weather-pattern"></p><strong id="weather-temp"></strong><p id="weather-rh"></p><time id="weather-time"></time></div>
           </div>
-          <div class="weather-options"><fieldset><legend>Temperature unit</legend><label><input type="radio" name="weather-unit" value="C"> °C</label><label><input type="radio" name="weather-unit" value="F" checked> °F</label></fieldset>
+          <div class="weather-options"><fieldset><legend>Temperature unit</legend><span id="weather-unit-note" hidden>Celsius. Update to firmware 2.10 or later to unlock Fahrenheit</span><span id="weather-unit-choices"><label><input type="radio" name="weather-unit" value="C"> °C</label><label><input type="radio" name="weather-unit" value="F" checked> °F</label></span></fieldset>
             <button type="button" id="weather-apply" disabled>Use Weather mode</button></div>
           <p id="weather-hint" class="hint"></p>
         </article>
@@ -121,7 +132,7 @@
 
   </main>
   <footer class="app-footer">
-    <span class="app-version">v1.0.0-beta.2</span>
+    <span class="app-version">v1.0.0</span>
     <a id="platform-help-open" href="#platform-help" aria-haspopup="dialog" aria-controls="platform-help" hidden>Help</a>
     <a href="https://github.com/systemrok/lumatess">GitHub</a>
   </footer>
@@ -131,6 +142,5 @@
   </dialog>
   <script type="module" src="platform-help.js"></script>
   <script type="module" src="studio.js"></script>
-  <script type="module" src="setup-wizard.js"></script>
 </body>
 </html>

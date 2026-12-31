@@ -27,7 +27,7 @@ const privateCase={skip:!assetDir && 'Set LUMATESS_TEST_CLOCK_ASSET_DIR to the p
 const status=Buffer.alloc(27);status.set([0x60,2,10]);status.write('SimCube',6);status.set([13,10],25);
 const wireClock='34173a3b00000ecd2c041c021d00000000000d0a';
 async function listen(server){server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port;}
-async function simulatedStart(t,{selection='00003401010d0a',reply,trialMs}={}){
+async function simulatedStart(t,{selection='00003401010d0a',selectionDelay=0,reply,trialMs}={}){
   const frames=[],targets=[],sockets=new Set();let sessions=0,oneShotCalls=0;
   const cube=net.createServer(socket=>{
     sessions++;sockets.add(socket);socket.on('error',()=>{});socket.on('close',()=>sockets.delete(socket));
@@ -41,7 +41,10 @@ async function simulatedStart(t,{selection='00003401010d0a',reply,trialMs}={}){
         if(pending.length<length)return;
         const packet=pending.subarray(0,length);frames.push(packet);pending=pending.subarray(length);
         if(op===0x60)socket.write(status);
-        else if(op===0x34)socket.write(Buffer.from(selection,'hex'));
+        else if(op===0x34){
+          if(selectionDelay)setTimeout(()=>{if(!socket.destroyed)socket.write(Buffer.from(selection,'hex'));},selectionDelay);
+          else socket.write(Buffer.from(selection,'hex'));
+        }
         else if(reply)reply(socket,packet);
         else socket.write(Buffer.from([packet[3],packet[4],0x24,0,13,10]));
       }
@@ -62,6 +65,15 @@ test('private Digital cache hit uses one status/clock session and sends zero pay
   assert.deepEqual(f.frames.map(p=>p.toString('hex')),['6001000d0a',wireClock]);
 });
 
+test('same-session Clock start accepts a late cached ACK but stops at the five-second limit',privateCase,async t=>{
+  for(const [selectionDelay,expected] of [[2900,200],[5300,504]]){
+    const f=await simulatedStart(t,{selection:'000034000d0a',selectionDelay});
+    assert.equal(f.code,expected);assert.equal(f.result.modeAckVerified,expected===200);
+    if(expected===504)assert.equal(f.result.code,'mode_ack_unverified');
+    assert.equal(f.sessions,1);assert.equal(f.oneShotCalls,0);
+    assert.deepEqual(f.frames.map(p=>p.toString('hex')),['6001000d0a',wireClock]);
+  }
+});
 test('exact clock data request transfers the entire pinned Digital record once on the selecting socket',privateCase,async t=>{
   const original=await readFile(join(assetDir,'records','3789','binaryByte.stored'));
   const f=await simulatedStart(t);assert.equal(f.code,200,JSON.stringify(f.result));
@@ -79,11 +91,13 @@ test('exact clock data request transfers the entire pinned Digital record once o
   assert.ok(Buffer.concat(chunks.map(p=>p.subarray(7,-3))).equals(original),'received Digital record differs');
 });
 
-test('a listing verifier cannot rewrite the immutable catalog pins used for later transfers',async()=>{
-  const altered=createModeTrial({env:modeEnv(process.cwd()),verifyAsset:async(_dir,row)=>{row.sha='forged';return false;}});
-  await altered.list();let observed;
-  await createModeTrial({env:modeEnv(process.cwd()),verifyAsset:async(_dir,row)=>{if(row.id===3789)observed=row.sha;return false;}}).list();
-  assert.equal(observed,'4f1b49282f9cc5bf5fdcd240c73a83de6e01107891bc5cd64bef1901d7f20f19');
+test('browsing never invokes the verifier; a start verifier cannot rewrite a later Digital pin',async()=>{
+  const env={...modeEnv(process.cwd()),LUMATESS_ENABLE_CLOCK_CACHE_FILL:'0'},seen=[];
+  const service=createModeTrial({env,verifyAsset:async(_dir,row)=>{seen.push(row.sha);row.sha='forged';return false;},
+    exchange:()=>assert.fail('Unverified data must stop before status')});
+  await service.list();assert.deepEqual(seen,[]);
+  for(let i=0;i<2;i++)await assert.rejects(service.start(digital),{code:'asset_unverified'});
+  assert.deepEqual(seen,Array(2).fill('4f1b49282f9cc5bf5fdcd240c73a83de6e01107891bc5cd64bef1901d7f20f19'));
 });
 
 test('retail shared data request on the selecting clock connection receives the pinned Digital bytes',privateCase,async t=>{
@@ -161,4 +175,14 @@ test('a late connection event cannot write even when it runs before the expired 
   const session=openClockSession(digital.ip,performance.now()-1,()=>socket);
   const pending=session.exchange(Buffer.from('6001000d0a','hex'));socket.emit('connect');
   await assert.rejects(pending);assert.equal(writes,0);session.close();
+});
+
+
+test('mode session checks the step deadline even when connect beats the overdue timer',async t=>{
+  let now=0;t.mock.method(performance,'now',()=>now);
+  const socket=new EventEmitter();let writes=0;
+  socket.connecting=true;socket.destroy=()=>{};socket.write=()=>{writes++;socket.emit('end');};
+  const session=openClockSession(digital.ip,8000,()=>socket);
+  const pending=session.exchange(Buffer.from([0x60,1,0,13,10]),{until:2500});
+  now=2500;socket.emit('connect');await assert.rejects(pending);assert.equal(writes,0);
 });

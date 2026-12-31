@@ -16,7 +16,7 @@ class OriginalSlotTests(unittest.TestCase):
                             '-d', root, source, tests / 'OriginalSlotsTest.java'], check=True)
             data = Path(root) / 'private'
             data.mkdir()
-            for phase in ('write', 'restart', 'pending', 'damage', 'exhaust', 'compete', 'inventory'):
+            for phase in ('write', 'restart', 'pending', 'unverified', 'damage', 'exhaust', 'compete', 'inventory'):
                 with self.subTest(phase=phase):
                     subprocess.run(['java', '-ea', '-cp', root, 'local.lumatess.preview.OriginalSlotsTest',
                                     str(data), phase], check=True, timeout=60)

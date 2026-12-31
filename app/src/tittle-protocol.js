@@ -1,6 +1,11 @@
+import { traffic, tcpTraffic, modeReplyLog, validatedProbeReplySink, captureReceivedBytes } from './network-log.js';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import os from 'node:os';
+import {setTimeout as pause} from 'node:timers/promises';
+
+// A missing sink skips diagnostic-only buffering and neighbor verification.
+export const captureTittleReads = protocol => captureReceivedBytes(protocol, null);
 
 export const TITTLE_TCP_PORT = 9999;
 export const TITTLE_BROADCAST_PORT = 10000;
@@ -37,28 +42,92 @@ export function createScanBroadcastPacket(localIp) {
 // ResponseBroadcastReceiver.onHandleCurrentModeStatus. This is not firmware status.
 const modeLabels=Object.freeze({16:'Lamp',32:'Animation',48:'Clock',64:'Music',80:'Mood lighting',144:'Paint'});
 const modeTrailer=Buffer.from([255,255,255,255,255,13,10]);
+// Stock default response: a complete reply, not a playback mode.
+const unreportedFrame=Buffer.from('700500ffffffffff0d0a','hex');
+export const MODE_NOT_REPORTED=Symbol('mode-not-reported');
 export function parseCurrentMode(frame) {
   if (!Buffer.isBuffer(frame) || frame[0]!==0x70 || frame[1]!==5 || frame.length!==(frame[2]===16?14:20) || !frame.subarray(-7).equals(modeTrailer)) return null;
   if (frame[2]===16 && frame[3]===0) return 'Lamp (off)';
   return modeLabels[frame[2]] ?? null;
 }
 
+// Only called after parseCurrentMode accepts a complete, named reply. Offsets are
+// for this readback, not the outgoing start packet. Interval is a raw record field.
+function decodedModeFields(frame) {
+  if (frame[2]===0x10) return {brightness:frame[3]};
+  return {frameCount:frame.readUInt16BE(3),frameInterval:frame[5],presetId:frame.readUInt32BE(6),
+    presetVersion:frame[10],brightness:frame[11],...(frame[2]===0x40 ? {micSensitivity:frame[12]} : {})};
+}
+
 // A missing mode must never turn a successful identity probe into a disconnect.
-export function readCurrentMode(host,timeoutMs=900,connect=opts=>net.createConnection(opts)) {
+export function readCurrentMode(host,timeoutMs=900,connect=opts=>net.createConnection(opts), identified=false) {
   if (!net.isIPv4(host)) return Promise.resolve(null);
   return new Promise(resolve=>{
-    const socket=connect({host,port:TITTLE_TCP_PORT,family:4});let frame=Buffer.alloc(0),settled=false;
-    const timer=setTimeout(()=>finish(null),timeoutMs);
-    function finish(mode){if(settled)return;settled=true;clearTimeout(timer);socket.destroy();resolve(mode);}
-    socket.once('connect',()=>socket.write(Buffer.from([0x70,5,13,10])));
+    const socket=connect({host,port:TITTLE_TCP_PORT,family:4});
+    const log=tcpTraffic(socket,'current mode',host,TITTLE_TCP_PORT), report=modeReplyLog(host);
+    const scopedReply=validatedProbeReplySink(host);
+    // Desktop already records the complete, validated mode via modeReplyLog.
+    // Keep its malformed-frame diagnostics structural and avoid duplicate hex.
+    const receive=identified ? captureReceivedBytes('TCP',null,{desktop:false}) : undefined;
+    let frame=Buffer.alloc(0),settled=false;
+    const timer=setTimeout(()=>{log('timeout');finish(null);},timeoutMs);
+    function finish(mode,overflow){
+      if(settled)return;settled=true;clearTimeout(timer);
+      if(mode || frame.length || overflow){
+        const named=typeof mode==='string',valid=named || mode===MODE_NOT_REPORTED;
+        // Hex is materialized only for a complete parser-validated 10/14/20-byte frame
+        // and only while capture remains enabled for this probe.
+        if(valid)scopedReply?.(mode,frame);
+        if(valid)report(named?`Current mode: ${mode}`:null,()=>({...(named?{}:{outcome:'Validated short mode reply'}),replyHex:frame.toString('hex')}),
+          named ? decodedModeFields(frame) : undefined);
+        else report(null,()=>{
+          const prefix=overflow?Buffer.concat([frame.subarray(0,2),overflow.subarray(0,2)]):frame;
+          const tail=overflow?Buffer.concat([frame.subarray(-2),overflow.subarray(-2)]):frame;
+          return {bytes:frame.length+(overflow?.length??0),prefixMatched:prefix[0]===0x70 && prefix[1]===5,
+            endsCRLF:tail.length>=2 && tail.at(-2)===13 && tail.at(-1)===10};
+        });
+      }
+      socket.destroy();resolve(mode);
+    }
+    socket.once('connect',()=>{log('send',4);socket.write(Buffer.from([0x70,5,13,10]));});
     socket.on('data',part=>{
-      if(part.length>20-frame.length)return finish(null);
+      receive?.(part);
+      log('receive',part.length);
+      if(part.length>20-frame.length)return finish(null,part);
       frame=Buffer.concat([frame,part]);
       if(frame[0]!==0x70 || (frame.length>1 && frame[1]!==5))return finish(null);
+      if(frame.equals(unreportedFrame))return finish(MODE_NOT_REPORTED);
       if(frame.length>=3 && frame.length>=(frame[2]===16?14:20))finish(parseCurrentMode(frame));
     });
     socket.once('error',()=>finish(null));socket.once('close',()=>finish(null));
   });
+}
+
+// A completed identity/discovery reply can precede other work on the Tittle.
+// This short-lived timing hint is never proof of identity or permission to send.
+const statusAfter = new Map();
+export function noteIdentityReply(ip) {
+  const until = performance.now() + 250;
+  statusAfter.set(ip, until);
+  function expire() {
+    if (statusAfter.get(ip) !== until) return;
+    const left = statusDelayMs(ip);
+    if (left) setTimeout(expire, left).unref();
+    else statusAfter.delete(ip);
+  }
+  setTimeout(expire, 250).unref();
+}
+export function statusDelayMs(ip) {
+  return Math.max(0, Math.ceil((statusAfter.get(ip) ?? 0) - performance.now()));
+}
+export async function waitForStatus(ip, deadline, signal) {
+  for (;;) {
+    signal?.throwIfAborted();
+    const ms = statusDelayMs(ip);
+    if (performance.now() + ms >= deadline) throw Error('Status deadline exceeded');
+    if (!ms) return;
+    await pause(ms, undefined, {signal});
+  }
 }
 
 // Android APK 2.2.25: installed-firmware/device-status query over TCP 9999.
@@ -103,6 +172,16 @@ export function parseDeviceInfo(buffer, expectedHeader = [0x70, 0x04]) {
   return { name, macAddress: mac, ipAddress };
 }
 
+// The inventory parser deliberately tolerates extensions. For diagnostics require an
+// exact, bounded identity frame from its advertised peer; never export a trailer.
+export const verifiedDeviceInfo=Symbol('verified Tittle device-info frame');
+function exactDeviceInfo(frame,info,peer) {
+  const end=frame.indexOf(0,2);
+  return end>2 && end<=65 && frame.length===end+13 && frame.at(-2)===13 && frame.at(-1)===10 &&
+    info.ipAddress===peer && info.name.trim()!=='' && !/[\p{Cc}\p{Cf}\uFFFD\u2028\u2029]/u.test(info.name) &&
+    !(frame[end+1]&1) && frame.subarray(end+1,end+7).some(b=>b!==0);
+}
+
 export function parseDeviceStatus(buffer) {
   const data = Buffer.from(buffer);
   if (![27,29].includes(data.length) || data[0] !== 0x60 || data.at(-2) !== 13 || data.at(-1) !== 10) {
@@ -115,13 +194,26 @@ export function parseDeviceStatus(buffer) {
   const name = new TextDecoder('utf-8', {fatal:true}).decode(data.subarray(6, nameEnd));
   if (!name.trim() || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name)) throw new Error('Invalid Tittle status name');
   const firmwareVersionLabel = `${firmwareVersionHigh}.${firmwareVersionLow}`;
+  // Stock 2.10 status reports consumed flash in tenths of a MiB. This is
+  // advisory only: the independent record limit can force reclamation sooner.
+  const used = data[4] * 10 + data[5];
+  const hasUsage = data.length === 29 && firmwareVersionLabel === '2.10' && data[5] < 10 && used <= 160;
   return {
     name,
     firmwareVersion: firmwareVersionLabel,
     firmwareVersionLabel,
     firmwareVersionHigh,
     firmwareVersionLow,
+    ...(hasUsage ? {storageUsedTenthsMiB:used} : {}),
   };
+}
+
+// One bounded preflight per exchange. A bare connection is not peer evidence.
+// Keep original read boundaries, including when the version happens to contain LF.
+export function releaseStatusReads(receive,parts,frame) {
+  try { parseDeviceStatus(frame); } catch { return false; }
+  if(receive)parts.forEach(receive);
+  return true;
 }
 
 // Offline mode drafts. No route accepts a caller-provided record or transmits these packets.
@@ -259,11 +351,18 @@ export function parseAck(response) {
   return { present: true, code, name: 'unrecognized', label: `Unrecognized ACK ${code}`, retryable: false, responseHex };
 }
 
-export async function sendLightCommand(ip, { red, green, blue, intensity = 255, timeoutMs = 3500 }) {
+const lightAck=Buffer.from('000010000d0a','hex');
+export async function sendLightCommand(ip, { red, green, blue, intensity = 255, timeoutMs = 3500 }, holdUnverifiedRead) {
   let lightOutcome = 'not-sent';
   try {
     const packet = createLightPacket(red, green, blue, intensity);
-    const result = await sendCommandPacket(ip, packet, timeoutMs, phase => { lightOutcome = phase; });
+    const result = await sendCommandPacket(ip, packet, timeoutMs, phase => { lightOutcome = phase; }, () => {
+      const receive=captureTittleReads('TCP');
+      return receive && (chunk=>{
+        if(chunk.equals(lightAck))receive(chunk);
+        else holdUnverifiedRead?.(()=>receive(chunk));
+      });
+    });
     return {...result, lightOutcome}; // Local write evidence only; the route verifies the ACK.
   } catch (e) { throw Object.assign(e, {lightOutcome}); }
 }
@@ -371,10 +470,10 @@ export function normalizePatternCatalog(input) {
   return { ok: true, importedAt: new Date().toISOString(), patterns };
 }
 
-export function sendCommandPacket(ip, packet, timeoutMs = 3500, onWrite) {
+export function sendCommandPacket(ip, packet, timeoutMs = 3500, onWrite, bindReceive) {
   const sentAt = new Date().toISOString();
   const started = performance.now();
-  return sendTcpPacket(ip, TITTLE_TCP_PORT, packet, timeoutMs, onWrite).then((response) => {
+  return sendTcpPacket(ip, TITTLE_TCP_PORT, packet, timeoutMs, onWrite, bindReceive).then((response) => {
     const ack = parseAck(response);
     return {
       ok: true,
@@ -411,14 +510,18 @@ export async function probeTittle(ip, timeoutMs = 2500) {
     firmwareVersion: info?.firmwareVersion,
     firmwareVersionLabel: info?.firmwareVersionLabel,
     source: info ? 'device-info' : 'manual-probe',
+    ...(info?.[verifiedDeviceInfo] ? {[verifiedDeviceInfo]:true} : {}),
   };
 }
 
 export function queryDeviceStatus(host, timeoutMs = 1800) {
   ipToBytes(host);
   const packet = createDeviceStatusPacket();
+  const deadline = performance.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host, port: TITTLE_TCP_PORT });
+    const log=tcpTraffic(socket,'status',host,TITTLE_TCP_PORT);
+    const receive=captureTittleReads('TCP');
     const chunks = [];
     let connected = false;
     let settled = false;
@@ -429,19 +532,32 @@ export function queryDeviceStatus(host, timeoutMs = 1800) {
       fn(value);
     };
     const finishParsed = () => {
-      if (!chunks.length) return finish(resolve, null);
+      if (settled || !chunks.length) return finish(resolve, null);
       try {
-        finish(resolve, parseDeviceStatus(Buffer.concat(chunks)));
+        const status=parseDeviceStatus(Buffer.concat(chunks));
+        // A probe may have hit another service. Release original reads only on identification.
+        if(receive)chunks.forEach(receive);
+        finish(resolve, status);
       } catch {
         finish(resolve, null);
       }
     };
+    let sent = false;
     socket.setTimeout(timeoutMs);
-    socket.on('connect', () => {
+    socket.on('connect', async () => {
       connected = true;
+      if (statusDelayMs(host)) {
+        try { await waitForStatus(host, deadline); } catch { return finish(resolve, null); }
+        if (settled || socket.destroyed) return;
+        socket.setTimeout(Math.max(1, Math.floor(deadline - performance.now())));
+      }
+      sent = true;
+      log('send',packet.length);
       socket.write(packet);
     });
     socket.on('data', (chunk) => {
+      if (!sent) return finish(resolve, null);
+      log('receive',chunk.length);
       chunks.push(chunk);
       const data = Buffer.concat(chunks);
       if (data.length > 29) return finish(resolve, null);
@@ -464,6 +580,7 @@ export async function enrichDeviceFirmware(device, timeoutMs = 1400) {
       firmwareVersionLabel: status.firmwareVersionLabel,
       firmwareVersionHigh: status.firmwareVersionHigh,
       firmwareVersionLow: status.firmwareVersionLow,
+      storageUsedTenthsMiB: status.storageUsedTenthsMiB,
       firmwareSource: 'device-status',
     });
   } catch {
@@ -486,6 +603,8 @@ async function enrichDevicesFirmware(devices, timeoutMs = 1400) {
 export function probeTcpDeviceInfo(host, port, timeoutMs = 2500) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host, port });
+    const log=tcpTraffic(socket,'device info',host,port);
+    const receive=captureTittleReads('TCP');
     const chunks = [];
     let connected = false;
     let settled = false;
@@ -495,22 +614,33 @@ export function probeTcpDeviceInfo(host, port, timeoutMs = 2500) {
       socket.destroy();
       fn(value);
     };
+    function finishInfo(){
+      if(settled)return;
+      const frame=Buffer.concat(chunks),info=parseDeviceInfo(frame);
+      if(exactDeviceInfo(frame,info,host)){
+        noteIdentityReply(host);
+        info[verifiedDeviceInfo]=true;
+        if(receive)chunks.forEach(receive);
+      }
+      finish(resolve,info);
+    }
     socket.setTimeout(timeoutMs);
     socket.on('connect', () => {
       connected = true;
       socket.setTimeout(Math.min(450, Math.max(150, timeoutMs)));
     });
     socket.on('data', (chunk) => {
+      log('receive',chunk.length);
       chunks.push(chunk);
       try {
-        finish(resolve, parseDeviceInfo(Buffer.concat(chunks)));
+        finishInfo();
       } catch {
         // Keep reading until timeout/end; partial packets should not fail the probe.
       }
     });
     socket.on('end', () => {
       if (chunks.length) {
-        try { return finish(resolve, parseDeviceInfo(Buffer.concat(chunks))); } catch {}
+        try { return finishInfo(); } catch {}
       }
       finish(resolve, null);
     });
@@ -536,9 +666,26 @@ export function probeTcpPort(host, port, timeoutMs = 2500) {
   });
 }
 
-export function sendTcpPacket(host, port, packet, timeoutMs = 3500, onWrite) {
+// Qualification-only: the supervisor sets both fields before launching this sender.
+// Use an absolute same-host monotonic timestamp, never a new window per call. Capture
+// once: observer loss, subsequent environment edits and reconnects cannot renew it.
+const lampRun = process.env.LUMATESS_QA_LAMP_RUN;
+const lampEnd = process.env.LUMATESS_QA_LAMP_DEADLINE_NS;
+const qualifyLamp = lampRun !== undefined || lampEnd !== undefined;
+const lampCutoff = lampRun === '1' && typeof lampEnd === 'string' && /^[1-9][0-9]{0,19}$/.test(lampEnd)
+  ? BigInt(lampEnd) : 0n;
+function checkLampCutoff(packet) {
+  if (qualifyLamp && packet[0] === 0x10 && process.hrtime.bigint() >= lampCutoff) {
+    throw Object.assign(new Error('Lamp qualification cutoff; command not sent'), {code: 'LAMP_QA_CUTOFF'});
+  }
+}
+
+export function sendTcpPacket(host, port, packet, timeoutMs = 3500, onWrite, bindReceive) {
   return new Promise((resolve, reject) => {
+    checkLampCutoff(packet);
     const socket = net.createConnection({ host, port });
+    const log=tcpTraffic(socket,'command',host,port);
+    const receive=bindReceive?.();
     const chunks = [];
     let settled = false;
     const finish = (fn, value) => {
@@ -550,12 +697,17 @@ export function sendTcpPacket(host, port, packet, timeoutMs = 3500, onWrite) {
     socket.setTimeout(timeoutMs);
     socket.on('connect', () => {
       if (settled) return;
+      log('send',packet.length);
+      // Connection and diagnostic work may outlive the original authorization.
+      try { checkLampCutoff(packet); } catch (e) { return finish(reject, e); }
       if (!onWrite) return socket.write(packet);
       onWrite('unknown'); // A throwing/failed write may have sent a prefix.
       try { socket.write(packet, err => { if (!err) onWrite('sent-unverified'); }); }
       catch (e) { finish(reject, e); }
     });
     socket.on('data', (chunk) => {
+      receive?.(chunk);
+      log('receive',chunk.length);
       chunks.push(chunk);
       finish(resolve, Buffer.concat(chunks));
     });
@@ -584,25 +736,43 @@ export function scanForTittles({ localIp, targetIp, timeoutMs = 15000 } = {}) {
   const deadline = Date.now() + timeoutMs;
 
   return new Promise((resolve, reject) => {
-    const handleDeviceInfo = (buffer) => {
+    const responded = new Set();
+    const handleDeviceInfo = (buffer, peer, receive, parts) => {
       try {
         const info = parseDeviceInfo(buffer);
+        if(!finished && exactDeviceInfo(buffer,info,peer)) {
+          // The same discovery can arrive by TCP and several UDP callbacks.
+          if(!responded.has(peer)) { responded.add(peer); noteIdentityReply(peer); }
+          if(receive){if(parts)parts.forEach(receive);else receive(buffer);}
+        }
         devices.set(info.ipAddress, mergeDeviceRecord(devices.get(info.ipAddress), info));
       } catch (err) {
         // Keep scanning; malformed LAN traffic should not fail the whole scan.
-        console.warn(err.message);
+        // Parser errors can contain the entire untrusted datagram.
+        console.warn('Ignored malformed Tittle discovery reply.');
       }
     };
+    const datagram=traffic('broadcast','UDP');
+    const udpReceive=()=>{
+      const receive=captureTittleReads('UDP');
+      return (buffer,from)=>{
+        datagram('receive',from?.address,from?.port,buffer.length);
+        handleDeviceInfo(buffer,from?.address,receive);
+      };
+    };
+    // Capture in this scan's context, before an unsolicited connection callback.
+    const receiveCallback=captureTittleReads('TCP');
     const tcpServer = net.createServer((socket) => {
+      const log=tcpTraffic(socket,'callback',socket.remoteAddress,socket.remotePort);
       const chunks = [];
-      socket.on('data', (chunk) => chunks.push(chunk));
-      socket.on('end', () => handleDeviceInfo(Buffer.concat(chunks)));
+      socket.on('data', (chunk) => {log('receive',chunk.length);chunks.push(chunk);});
+      socket.on('end', () => handleDeviceInfo(Buffer.concat(chunks),socket.remoteAddress,receiveCallback,chunks));
     });
 
     const udp = dgram.createSocket('udp4');
     const udpReply = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    udp.on('message', handleDeviceInfo);
-    udpReply.on('message', handleDeviceInfo);
+    udp.on('message', udpReceive());
+    udpReply.on('message', udpReceive());
     const cleanup = () => {
       clearInterval(interval);
       try { udp.close(); } catch {}
@@ -627,14 +797,19 @@ export function scanForTittles({ localIp, targetIp, timeoutMs = 15000 } = {}) {
     const rejectOnce = (err) => {
       if (finished) return;
       finished = true;
+      datagram('error',undefined,undefined,undefined,err?.code);
       cleanup();
       reject(err);
     };
 
     const send = () => {
+      responded.clear();
       const destinations = new Set([iface.broadcast]);
       if (targetIp) destinations.add(targetIp);
-      for (const destination of destinations) udp.send(packet, TITTLE_BROADCAST_PORT, destination);
+      for (const destination of destinations) {
+        datagram('send',destination,TITTLE_BROADCAST_PORT,packet.length);
+        udp.send(packet, TITTLE_BROADCAST_PORT, destination);
+      }
     };
 
     tcpServer.on('error', rejectOnce);

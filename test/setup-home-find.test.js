@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {createSetupSession} from '../app/src/setup-session.js';
+import {createSetupSession,smartOperation} from '../app/src/setup-session.js';
 import {readDirectRoute} from '../app/src/setup-ap-completion.js';
 import {readWindowsNeighbor} from '../app/src/setup-smart-completion.js';
 import {createHomeFinder,findHomeDevices} from '../app/src/setup-home-find.js';
@@ -15,9 +15,9 @@ const ssid='Hôme ', ip='10.3.5.19', mac='02:ab:cd:00:00:19', id='1a123456-1234-
 const nic={interface:'Wi-Fi',address:'10.3.5.3',netmask:'255.255.255.0'};
 const wlan={interface:nic.interface,localIp:nic.address,ssid64:Buffer.from(ssid).toString('base64')};
 const adapter={Name:nic.interface,InterfaceType:71,HardwareInterface:true,InterfaceGuid:id};
-const result={networkReady:true,devices:[{ip,mac,name:'Current cube'}]};
+const result={networkReady:true,devices:[{ip,mac,name:'Current cube',firmware:'2.10'}]};
 const noLink={networkReady:false,devices:[]}, empty={networkReady:true,devices:[]};
-const status=Buffer.alloc(29);status[0]=0x60;status.write('Current cube',6);status.set([13,10],27);
+const status=Buffer.alloc(29);status.set([0x60,2,10]);status.write('Current cube',6);status.set([13,10],27);
 function fixture(options={}) {
   const calls=[];
   class Status extends EventEmitter {
@@ -69,6 +69,13 @@ test('stale IP falls back to one bound broadcast, verifying fresh status and the
   assert.deepEqual([binds.udp.address,binds.udp.port,binds.udp.exclusive],[nic.address,12345,true]);
   assert.deepEqual([binds.tcp.host,binds.tcp.port,binds.tcp.exclusive],[nic.address,9999,true]);
   assert.deepEqual(f.log.filter(x=>x[0]==='send'),[['send','70040a0305030d0a',10000,'10.3.5.255']]);assert.ok(f.closed());
+});
+test('a late home discovery reply leaves a full quiet interval before verification',async()=>{
+  let at,checked;
+  const f=radios(({udp})=>{at=performance.now();report(udp);},{neighbor:async()=>{checked=performance.now();return mac;}});
+  assert.deepEqual(await f.find({ssid}),result);
+  assert.ok(checked-at>=250,`verification completed in ${checked-at} ms`);
+  assert.deepEqual(f.calls.filter(x=>x[0]==='write'),[['write','6001000d0a']]);
 });
 test('repeated identical discovery callbacks represent one hint, not a collision',async()=>{
   const f=radios(({udp})=>{report(udp);report(udp);});assert.deepEqual(await f.find({ssid}),result);
@@ -203,17 +210,24 @@ function handoffFixture(platform,{peers=[[ip,mac]],frame=status,observed=mac,nat
     neighbor:windowsHost?c=>readWindowsNeighbor(c,opts):undefined}:{})});
 }
 for(const platform of ['win32','darwin']){
-  test(`${platform}: no-report dark-stage handoff through native output parsers, then recheck a named choice`,async()=>{
+  test(`${platform}: no-report handoff needs a live visit and proof, not a named choice`,async()=>{
     const f=handoffFixture(platform,{nativeProof:true});let provision=0;const saved=[];
-    const s=createSetupSession({runAP:async o=>{provision++;o.onAPBinding(platform==='win32'?id.replace('1a','aa'):'en0');return {ip:null,completion:'unconfirmed'};},
-      findHomeDevices:f.find,saveDevice:d=>saved.push(d)});
+    const visit=smartOperation(performance.now()+60000,'ap');
+    const s=createSetupSession({smartOperation:()=>visit,runAP:async o=>{
+      provision++;o.onAPBinding(platform==='win32'?id:'en7');return {ip:null,completion:'unconfirmed'};
+    },findHomeDevices:f.find,saveDevice:d=>saved.push(d)});
     try{
-      const job=await s.handle('start',{method:'ap',ssid,password:'fixture-only',confirmed:true});const key={id:job.id};
-      await new Promise(r=>setImmediate(r));const res=await s.handle('ap-find',key);
-      assert.equal(res.found,false);assert.deepEqual(res.choices.map(c=>c.name),['Current cube']);assert.deepEqual(saved,[]);
-      assert.equal((await s.handle('ap-choose',{...key,choice:res.choices[0].choice})).found,true);
+      const fields={method:'ap',ssid,password:'fixture-only',confirmed:true};
+      await assert.rejects(s.handle('start',fields),/no longer active/);
+      const job=await s.handle('start',{...fields,operation:visit.id}),key={id:job.id};
+      assert.ok(visit.deliver(performance.now()));await new Promise(r=>setImmediate(r));
       assert.equal((await s.handle('status',key)).state,'ap-finish-unconfirmed');assert.equal(provision,1);
-      assert.deepEqual(saved,[{ipAddress:ip,macAddress:mac,name:'Current cube'}]);
+      await assert.rejects(s.handle('ap-find',key));
+      await assert.rejects(s.handle('ap-choose',{...key,choice:'untrusted'}));
+      await assert.rejects(s.handle('ap-return',{...key,operation:visit.id},undefined,visit.id),/No current receipt/);
+      assert.deepEqual(saved,[]);assert.ok(!f.calls.some(([e])=>e==='write'));
+      // Independent direct checks continue to exercise both native parsers.
+      for(let i=0;i<2;i++)assert.deepEqual(await f.find({ssid,ip,mac}),result);
       assert.deepEqual(f.calls.filter(x=>x[0]==='write'),[['write','6001000d0a'],['write','6001000d0a']]);
     }finally{s.close();}
   });
@@ -279,7 +293,271 @@ test('an IP-only hint cannot override a conflicting announcement at that IP',asy
 test('distinct candidates each require their own current status and scoped neighbor',async()=>{
   const ip2='10.3.5.77', mac2='02:ab:cd:00:00:77';
   const f=radios(({udp})=>{report(udp);report(udp,ip2,mac2);},{neighbor:async ctx=>ctx.ip===ip?mac:mac2});
-  assert.deepEqual(await f.find({ssid}),{networkReady:true,devices:[...result.devices,{ip:ip2,mac:mac2,name:'Current cube'}]});
+  assert.deepEqual(await f.find({ssid}),{networkReady:true,devices:[...result.devices,{ip:ip2,mac:mac2,name:'Current cube',firmware:'2.10'}]});
 });
 
+// Windows returns focus before it has necessarily finished reconnecting. Only
+// the first association snapshot can wait. No real adapter, socket or setup run.
+const offline={openError:0,active:0,failed:false,denied:false,rows:[]};
+const recoveringWifi={ssid,hotspot:'62:01:94:aa:bb:cc',interfaceId:id,allowHomeRebind:true,
+  reportOnly:true,allowWideDiscover:true,onVerifiedLink:()=>{},wifiVisit:()=>true};
+// Windows no-report Ethernet: only the bound, paired peer may be verified.
+function wiredReturn(mode='match'){
+  const station='60:01:94:aa:bb:cc',events=[],trace=[],controller=new AbortController();
+  const lan={...nic,interface:'Ethernet'};
+  const adapter={Name:lan.interface,Address:lan.address,Prefix:24,InterfaceType:6,HardwareInterface:true,
+    InterfaceDescription:'PCI Ethernet',Index:3,Private:true,DefaultRoute:true,Netmask:lan.netmask,
+    Guid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',Mac:'02-11-22-44-55-66',Gateway:'10.3.5.1'};
+  let current=true,reads=0;
+  const rows=[lan],inventory=[adapter];
+  if(mode==='none')inventory.length=0;
+  if(mode==='public')adapter.Private=false;
+  if(mode==='vpn')Object.assign(adapter,{HardwareInterface:false,InterfaceDescription:'VPN TAP'});
+  if(mode==='overlap')rows.push({...lan,interface:'VPN',address:'10.3.5.4'});
+  if(mode==='same-radio')adapter.Guid=id;
+  if(mode==='bad-prefix')adapter.Prefix=25;
+  if(mode==='gateway')adapter.Gateway=ip;
+  if(mode==='multiple'){
+    rows.push({...lan,interface:'Ethernet 2',address:'10.4.5.3'});
+    inventory.push({...adapter,Name:'Ethernet 2',Address:'10.4.5.3',Index:4,Gateway:'10.4.5.1',
+      Guid:'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee',Mac:'02-11-22-44-55-67'});
+  }
+  if(['wide','cache-conflict'].includes(mode)){
+    adapter.Prefix=16;adapter.Netmask=lan.netmask='255.255.0.0';
+  }
+  const run=async(file,args)=>{
+    if(file.endsWith('arp.exe'))return {stdout:`Interface: ${lan.address} --- 0x3\n Internet Address Physical Address Type\n`+
+      (mode==='cache-conflict'?'10.3.5.20 60-01-94-aa-bb-cc dynamic':'')};
+    const cmd=args.at(-1);
+    if(cmd.includes('Get-NetIPAddress'))events.push('inventory');
+    else if(cmd.includes('GetAllNetworkInterfaces')){
+      events.push('recheck');reads++;
+      if(mode==='pre-send-change' && reads===2)adapter.Private=false;
+      if(mode==='pre-write-change' && reads===5)adapter.Index++;
+      if(mode==='stale-at-pin' && reads===8)current=false;
+    }
+    else {events.push('unexpected');throw Error('no WLAN or external commands');}
+    return {stdout:JSON.stringify(inventory)};
+  };
+  const f=radios(({udp})=>{
+    if(mode==='silent')return;
+    if(mode==='unrelated')return report(udp);
+    if(mode==='conflict')report(udp,'10.3.5.23',station);
+    if(mode==='changed')adapter.Private=false;
+    if(mode==='cancel')controller.abort();
+    if(mode==='stale')current=false;
+    const tail=info(ip,station).subarray(-13);
+    udp.emit('message',Buffer.concat([Buffer.from([112,4]),Buffer.from(mode==='wrong-name'?'Other':'Current cube'),tail]),{address:ip,family:'IPv4'});
+  },{run,list:()=>rows,direct:async()=>mode!=='wrong-route',neighbor:async()=>mode==='wrong-neighbor'?mac:station});
+  let pin;
+  return {...f,events,trace,adapter,station,get pin(){return pin;},
+    check:(extra={})=>f.find({...recoveringWifi,wifiVisit:()=>current,wiredDiscovery:true,trace:k=>trace.push(k),
+      signal:controller.signal,onVerifiedLink:v=>{pin=v;},...extra})};
+}
+test('B5-024 wired: discover the paired Tittle once without a WLAN or address report',async()=>{
+  const f=wiredReturn(),found=await f.check();
+  assert.deepEqual(found.recovered,{ip,mac:f.station,name:'Current cube'});
+  assert.deepEqual(found.devices,[{ip,mac:f.station,name:'Current cube',firmware:'2.10'}]);
+  assert.deepEqual(f.log.filter(([k])=>k==='send'),[['send','70040a0305030d0a',10000,'10.3.5.255']]);
+  assert.deepEqual(f.calls.filter(([k])=>k==='write'),[['write','6001000d0a']]);
+  assert.equal(f.log[0][1].address,nic.address);assert.equal(f.log[1][1].host,nic.address);
+  assert.ok(f.closed() && f.pin.current());assert.equal(f.pin.interface,'Ethernet');
+  assert.ok(!f.events.includes('unexpected') && f.events.includes('recheck'));
+  assert.ok(f.trace.includes('home-ethernet-discovery'));
+  f.adapter.Private=false;assert.equal(await f.pin.associated(new AbortController().signal),false);
+});
+test('B5-024 wired: absent, public, overlapping, ambiguous and virtual links leave Wi-Fi available without a send',async()=>{
+  for(const mode of ['none','public','overlap','multiple','vpn','same-radio','bad-prefix']){
+    const f=wiredReturn(mode);
+    assert.deepEqual(await f.check(),noLink,mode);
+    assert.deepEqual(f.log,[]);assert.deepEqual(f.events,['inventory']);
+    assert.ok(f.trace.includes('home-ethernet-unavailable'));assert.equal(f.pin,undefined);
+  }
+});
+test('B5-024 wired: no permission, stale visit or conflicting report cannot start an Ethernet lookup',async()=>{
+  for(const invalid of [{allowWideDiscover:false},{wiredDiscovery:1},{reportOnly:false},{interfaceId:undefined},
+    {allowWired:true},{allowHomeRebind:false},{hotspot:undefined},{hotspot:'60:01:94:aa:bb:cc'},
+    {ip},{mac},{wifiVisit:undefined},{wifiVisit:()=>false},{onVerifiedLink:undefined},{signal:AbortSignal.abort()}]){
+    const f=wiredReturn();assert.deepEqual((await f.check(invalid)).devices,[]);
+    assert.deepEqual(f.events,[]);assert.deepEqual(f.log,[]);assert.equal(f.pin,undefined);
+  }
+});
+for(const mode of ['silent','unrelated','conflict','wrong-name','wrong-neighbor','gateway','wrong-route',
+                   'changed','cancel','stale','pre-send-change','pre-write-change','stale-at-pin','cache-conflict'])
+ test(`B5-024 wired: ${mode} cannot claim or switch to Wi-Fi`,async()=>{
+  const f=wiredReturn(mode),found=await f.check();
+  assert.deepEqual(found,empty);assert.equal(f.pin,undefined);
+  assert.ok(!f.events.includes('unexpected'));
+  const sends=f.log.filter(([k])=>k==='send');
+  assert.equal(sends.length,mode==='pre-send-change'?0:1);
+  if(sends.length)assert.ok(f.closed());
+  assert.equal(f.calls.filter(([k])=>k==='write').length,['wrong-name','wrong-neighbor','stale-at-pin'].includes(mode)?1:0);
+ });
+test('B5-024 wired: a large Private subnet still gets one directed request and fresh peer verification',async()=>{
+  const f=wiredReturn('wide');assert.equal((await f.check()).recovered?.mac,f.station);
+  assert.deepEqual(f.log.filter(([k])=>k==='send').map(r=>r[3]),['10.3.255.255']);
+  assert.equal(f.calls.filter(([k])=>k==='write').length,1);assert.ok(f.pin.current());
+});
+test('B5-024 wired: a laptop can still verify the home WLAN after an empty Ethernet inventory',async()=>{
+  const station='60:01:94:aa:bb:cc',home={...wlan,bssid:'10:20:30:40:50:60'};
+  let inventories=0,pinned;
+  const read=windows([home]);
+  const f=radios(({udp})=>{
+    const bytes=Buffer.concat([Buffer.from([112,4]),Buffer.from('Current cube'),info(ip,station).subarray(-13)]);
+    udp.emit('message',bytes,{address:ip,family:'IPv4'});
+  },{run:async(file,args,opts)=>{
+    if(args.at(-1).includes('Get-NetIPAddress')){inventories++;return {stdout:'[]'};}
+    return read(file,args,opts);
+  },neighbor:async()=>station});
+  const request={...recoveringWifi,onVerifiedLink:link=>{pinned=link;}};
+  assert.deepEqual(await f.find({...request,wiredDiscovery:true}),noLink);
+  assert.equal(f.log.length,0);assert.equal(pinned,undefined);
+  assert.deepEqual((await f.find(request)).recovered,{ip,mac:station,name:'Current cube'});
+  assert.equal(inventories,1);assert.equal(pinned.interface,nic.interface);
+  assert.equal(f.log.filter(([kind])=>kind==='send').length,1);
+});
+for(const scenario of ['offline','obtaining address','wrong network','permission denied','query failed',
+                       'service off','ambiguous','malformed','not authorized','stale visit','cancel','late wake']){
+ test(`B5-024: ${scenario} never authorizes a device write`,async()=>{
+  let reads=0,delays=0,current=true,now=0;
+  const stop=new AbortController(),trace=[];
+  const snapshots={
+   'obtaining address':{...offline,active:1},
+   'wrong network':{...offline,active:1,rows:[{...wlan,ssid64:Buffer.from('Other').toString('base64')}]},
+   'permission denied':{...offline,denied:true},'service off':{...offline,openError:1062},
+   'query failed':{...offline,failed:true},ambiguous:{...offline,active:2},malformed:{rows:[]}
+  };
+  const f=fixture({run:windows(()=>{reads++;return snapshots[scenario]??offline;}),now:()=>now,
+   wait:async(ms,signal)=>{
+    delays++;assert.equal(ms,1000);assert.ok(!signal.aborted);
+    now+=scenario==='late wake'?11000:ms;
+    if(scenario==='cancel')stop.abort();
+    if(scenario==='stale visit')current=false;
+   }});
+  const found=await f.find({...recoveringWifi,signal:stop.signal,trace:code=>trace.push(code),
+    wifiVisit:scenario==='not authorized'?undefined:()=>current});
+  assert.deepEqual(found,noLink);assert.deepEqual(f.calls,[]);
+  const persistent=['offline','obtaining address'].includes(scenario);
+  assert.equal(reads,persistent?4:1);
+  assert.equal(delays,persistent?3:['cancel','late wake','stale visit'].includes(scenario)?1:0);
+  assert.equal(trace.filter(c=>c==='home-wifi-wait').length,delays);
+ });
+}
 
+test('B5-024: a pending local check is single-flight; late readiness after cancellation is ignored',async()=>{
+ const stop=new AbortController(),hold=Promise.withResolvers(),entered=Promise.withResolvers();
+ let reads=0;
+ const f=fixture({run:windows(()=>{reads++;return reads===1?offline:[wlan];}),wait:()=>{entered.resolve();return hold.promise;}});
+ const first=f.find({...recoveringWifi,signal:stop.signal});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1);
+ assert.equal(await Promise.race([entered.promise.then(()=>true),first.then(()=>false)]),true);
+ assert.deepEqual(await f.find(recoveringWifi),noLink);assert.equal(reads,1);
+ stop.abort();assert.deepEqual(await first,noLink);hold.resolve();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reads,1);assert.deepEqual(f.calls,[]);
+});
+
+// No wizard or real I/O: exercise only the home-address finder with inert transports.
+for(const scenario of ['match','unrelated','duplicate','changed','wrong-name','cancel','unapproved','cached',
+                       'delayed-wifi','late-mismatch',
+                       'cache-conflict','silent','route','wrong-neighbor','wrong-wifi'])
+ test(`B5-020: wide Windows Wi-Fi ${scenario}`,async()=>{
+  const station='60:01:94:aa:bb:cc',hotspot='62:01:94:aa:bb:cc';
+  const home={...wlan,bssid:'10:20:30:40:50:60'},trace=[],controller=new AbortController();
+  if(scenario==='wrong-wifi')home.ssid64=Buffer.from('Other').toString('base64');
+  let wifiReads=0,delays=0;
+  const settling=['delayed-wifi','late-mismatch'].includes(scenario);
+  const read=windows(()=>{
+    ++wifiReads;
+    if(settling && wifiReads===1)return offline;
+    if(settling && wifiReads===2)return {...offline,active:1};
+    if(scenario==='late-mismatch')return [{...home,ssid64:Buffer.from('Other').toString('base64')}];
+    return [home];
+  });
+  const cache=scenario==='cached'?`${ip}  60-01-94-aa-bb-cc  dynamic`:
+    scenario==='cache-conflict'?`${ip}  60-01-94-aa-bb-cc  dynamic\n10.3.6.20  60-01-94-aa-bb-cc  dynamic`:'';
+  const run=async(file,...args)=>file.endsWith('arp.exe')?{stdout:`Interface: ${nic.address} --- 0x2
+    Internet Address   Physical Address   Type
+    ${cache}`}:read(file,...args);
+  const f=radios(({udp})=>{
+    if(scenario==='silent')return;
+    report(udp,'10.3.5.97','60:01:94:aa:bb:cd');
+    if(scenario==='unrelated')return;
+    const tail=info(ip,station).subarray(-13);
+    const bytes=Buffer.concat([Buffer.from([112,4]),Buffer.from(scenario==='wrong-name'?'Wrong':'Current cube'),tail]);
+    udp.emit('message',bytes,{address:ip,family:'IPv4'});
+    if(scenario==='duplicate')report(udp,'10.3.6.20',station);
+    if(scenario==='changed')home.bssid='10:20:30:40:50:66';
+    if(scenario==='cancel')controller.abort();
+  },{run,wait:async()=>{delays++;},list:()=>[{...nic,netmask:'255.255.0.0'}],direct:async()=>scenario!=='route',
+    neighbor:async()=>scenario==='wrong-neighbor'?'60:01:94:aa:bb:cd':station});
+  let pinned;
+  const found=await f.find({ssid,interfaceId:id,allowHomeRebind:true,reportOnly:true,hotspot,
+    wifiVisit:()=>true,allowWideDiscover:scenario!=='unapproved',signal:controller.signal,onVerifiedLink:l=>{pinned=l;},trace:k=>trace.push(k)});
+  assert.equal(delays,settling?2:0);
+  const sends=f.log.filter(([k])=>k==='send');
+  const count=['unapproved','cached','cache-conflict','wrong-wifi','late-mismatch'].includes(scenario)?0:1;
+  assert.equal(sends.length,count);
+  if(count){assert.equal(sends[0][3],'10.3.255.255');assert.ok(f.closed());assert.ok(trace.includes('home-scan'));}
+  const accepted=['match','delayed-wifi','cached'].includes(scenario);
+  assert.equal(Boolean(pinned),accepted);assert.equal(found.devices.length,accepted?1:0);
+  if(accepted){assert.ok(pinned.current());assert.deepEqual(found.recovered,{ip,mac:station,name:'Current cube'});}
+  const proof=accepted || scenario==='wrong-name' || scenario==='wrong-neighbor';
+  assert.equal(f.calls.filter(([k])=>k==='connect').length,proof?1:0);
+  assert.equal(f.calls.filter(([k])=>k==='write').length,proof?1:0);
+  if(count)assert.equal(found.networkReady,true); // a completed/aborted scan cannot reopen this visit
+ });
+
+for(const [platform,mode,sends,reason] of [
+  ['win32','late',3,'home-identity-failed'],['darwin','late',3,'home-identity-failed'],
+  ['win32','conflict',2,'home-conflict'],['win32','roam',1,'home-changed'],
+  ['darwin','empty',3,'home-no-responses'],['win32','invalid',3,'home-invalid-replies'],
+  ['win32','cancel',1,null]
+])test(`${platform}: AP recovery ${mode}`,async()=>{
+  const home={...wlan,bssid:'10:20:30:40:50:60'},trace=[],controller=new AbortController();
+  const station='60:01:94:aa:bb:cc',hotspot='62:01:94:aa:bb:cc';
+  let round=0;
+  const f=radios(({udp})=>{
+    round++;
+    if(mode==='late'){
+      report(udp,'10.3.5.97','60:01:94:aa:bb:cd');
+      if(round===3)report(udp,ip,station);
+    }
+    if(mode==='roam')home.bssid='10:20:30:40:50:62';
+    if(mode==='cancel')controller.abort();
+    if(mode==='conflict')report(udp,ip,round===1?'60:01:94:aa:bb:cd':station);
+    if(mode==='invalid')report(udp,ip,station,'10.3.5.98');
+  },{platform,run:windows(()=>[home]),binding:{snapshot:()=>JSON.stringify([{interface:'en7',ssid64:home.ssid64,bssid:home.bssid}])},
+    list:()=>[{...nic,interface:platform==='darwin'?'en7':nic.interface}],neighbor:async()=>station});
+  const started=performance.now();
+  const out=await f.find({ssid,hotspot,signal:controller.signal,reportOnly:true,onVerifiedLink:()=>assert.fail('wrong name'),
+    trace:(code,row)=>trace.push([code,row])});
+  assert.equal(round,sends);assert.ok(f.closed() && performance.now()-started>=600);
+  assert.deepEqual(out.devices,[]); // even the late reply must pass fresh name verification
+  assert.deepEqual(f.calls.filter(([e])=>e==='connect').map(([,r])=>r.host),mode==='late'?[ip]:[]);
+  if(mode==='late')assert.ok(trace.some(([code,row])=>code==='home-scan' && row.sends===3 && row.replies===4 && row.rejected===0));
+  if(reason)assert.ok(trace.some(([code])=>code===reason),reason);
+});
+
+for(const platform of ['win32','darwin'])test(`${platform}: delayed AP pair survives direct proof with another Tittle present`,async t=>{
+  const {default:os}=await import('node:os');
+  const {syncBuiltinESMExports}=await import('node:module');
+  const name=platform==='win32'?'Wi-Fi':'en7', station='60:01:94:aa:bb:cc';
+  const mock=t.mock.method(os,'networkInterfaces',()=>({[name]:[{...nic,family:'IPv4'}]}));
+  syncBuiltinESMExports();t.after(()=>{mock.mock.restore();syncBuiltinESMExports();});
+  const home={...wlan,bssid:'10:20:30:40:50:60'};
+  let rounds=0,pinned;
+  const f=radios(({udp})=>{
+    report(udp,'10.3.5.97','60:01:94:aa:bb:cd');
+    if(++rounds===2){
+      const tail=info(ip,station).subarray(-13);
+      const data=Buffer.concat([Buffer.from([112,4]),Buffer.from('Current cube'),tail]);
+      udp.emit('message',data,{address:ip,family:'IPv4'});
+    }
+  },{platform,run:windows([home]),binding:{snapshot:()=>JSON.stringify([{interface:name,ssid64:home.ssid64,bssid:home.bssid}])},
+    list:()=>[{...nic,interface:name}],neighbor:async()=>station});
+  const answer=await f.find({ssid,hotspot:'62:01:94:aa:bb:cc',reportOnly:true,onVerifiedLink:link=>{pinned=link;}});
+  assert.equal(rounds,2);assert.ok(f.closed());
+  assert.deepEqual(answer.devices,[{ip,mac:station,name:'Current cube',firmware:'2.10'}]);
+  assert.equal(answer.recovered.ip,ip);assert.ok(pinned.current());
+  assert.deepEqual(f.calls.filter(([k])=>k==='connect').map(([,d])=>d.host),[ip]);
+});

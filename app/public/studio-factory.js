@@ -1,7 +1,6 @@
-import {desktopPreviews,guardButtonGesture} from './studio-preview.js';
+import {alphabetic,desktopPreviews,guardButtonGesture} from './studio-preview.js';
 import {mountDevicePlay} from './studio-play.js';
 
-const alphabetic = new Intl.Collator('en', { sensitivity: 'base' });
 const pack = 'factory-pack/';
 
 // Filenames are identities, not free-form URLs: compare exact whole strings
@@ -16,33 +15,37 @@ function assets(row) {
   return {original, poster:row.poster === poster ? poster + revision : null, motion:row.motion === motion ? motion + motionRevision : null};
 }
 
-// One selection across both collections. Rendering visibility never issues a command.
+// Gallery cards remain addressable before their local artwork is loaded.
 export function createAnimationPicker(doc, {getTarget, beginAnimation, headerStatus, commandEpoch=()=>''}) {
-  const preference = doc.defaultView.matchMedia('(prefers-reduced-motion: reduce)');
-  let selected = null, sender = null, busy = false, shown = null;
+  let sender = null, busy = false, shown = null;
   const host = doc.createElement('div');
   function refreshTarget() { const target=getTarget(); shown=target ? {...target} : null; sender?.refreshTarget(); }
   const previews = desktopPreviews(doc);
-  const refresh = () => { previews?.refresh(); selected?.render(); };
-  preference.addEventListener('change', refresh);
+  const refresh = () => previews?.refresh();
+  // Native lazy loading can fetch nearly the entire gallery. Observe once per
+  // poster, not per scroll; retain loaded cards across category/tab changes.
+  const waiting = new WeakMap();
+  const Observer = doc.defaultView.IntersectionObserver;
+  const nearby = Observer && new Observer(entries => {
+    for (const {target,isIntersecting} of entries) {
+      if (isIntersecting && target.isConnected && !target.closest('[hidden]')) waiting.get(target)?.();
+    }
+  }, {rootMargin:'150px 0px'});
   function cardFor({name, poster, motion, projected, selection, previewNote, originalBytes}) {
     const card = doc.createElement('button'); card.type = 'button'; card.className = 'factory-card';
-    card.setAttribute('aria-label', name); card.setAttribute('aria-pressed', 'false');
+    card.setAttribute('aria-label', name);
     if (previewNote) card.setAttribute('aria-describedby', previewNote.id);
     const frame = doc.createElement('span'); frame.className = 'factory-image';
     const caption = doc.createElement('span'); caption.className = 'preset-caption';
     const title = doc.createElement('strong'); title.textContent = name;
-    const check = doc.createElement('span'); check.className = 'preset-check';
-    check.setAttribute('aria-hidden', 'true'); check.textContent = '✓';
-    caption.append(title, check); card.append(frame, caption);
+    caption.append(title); card.append(frame, caption);
     const image = doc.createElement('img'); image.alt = ''; image.loading = 'lazy'; image.decoding = 'async';
     if (projected) image.className = 'factory-projection';
     const missing = doc.createElement('span'); missing.className = 'factory-missing'; missing.textContent = 'Preview unavailable';
     const failed = new Set();
     let previewing = false;
     function render() {
-      const active = selected === tile;
-      const animate = (previews ? previewing : active) && !card.closest('[hidden]') && !preference.matches && motion && !failed.has(motion);
+      const animate = previewing && motion && !failed.has(motion);
       const path = animate ? motion : poster;
       if (!path || failed.has(path)) { image.removeAttribute('src'); frame.replaceChildren(missing); }
       else if (image.getAttribute('src') !== path) { image.src = path; frame.replaceChildren(image); }
@@ -54,27 +57,36 @@ export function createAnimationPicker(doc, {getTarget, beginAnimation, headerSta
       if (path === motion) previews?.unregister(card);
       render();
     };
-    const tile = {render, card};
     guardButtonGesture(card,()=>`${commandEpoch()}:${busy}:${shown?.ip}:${shown?.modeSelection}:${shown?.macAddress}`);
+    function reveal() {
+      if (!waiting.delete(card)) return;
+      nearby.unobserve(card);
+      render();
+    }
+    if (poster && nearby) {
+      frame.append(image);
+      waiting.set(card,reveal);
+      nearby.observe(card);
+      card.addEventListener('focus',reveal,{once:true});
+    } else render();
     if (motion) previews?.register(card, () => {
-      previewing = true; render();
+      previewing = true; reveal(); render();
       return () => { previewing = false; render(); };
     });
     card.onclick = async () => {
       if (busy || !card.isConnected || card.closest('[hidden]')) return;
-      const prior = selected; selected = tile;
-      if (prior !== tile) {
-        prior?.card.setAttribute('aria-pressed', 'false'); card.setAttribute('aria-pressed', 'true');
-        previews?.select(card); prior?.render(); sender?.dispose();
-        sender = previewNote ? null : mountDevicePlay(host, {getTarget, beginAnimation, headerStatus, selection, name, originalBytes, inline:true});
+      if (doc.documentElement.dataset.helpEdition === 'android') previews.select(card);
+      sender?.dispose();sender=null;
+      if (previewNote || !selection) {
+        headerStatus('info', `${name}: preview only. Nothing sent.`, previewNote?.textContent);
+        return;
       }
-      refresh();
-      if (previewNote) { headerStatus('info', previewNote.textContent, previewNote.textContent); return; }
+      sender = mountDevicePlay(host, {getTarget, beginAnimation, headerStatus, selection, name, originalBytes, inline:true});
       busy = true;
       try { await sender.activate(shown); }
       finally { busy = false; }
     };
-    render(); return card;
+    return card;
   }
   return {cardFor, refresh, refreshTarget, leave() { sender?.leave(); }};
 }

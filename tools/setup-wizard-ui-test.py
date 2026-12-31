@@ -2,6 +2,7 @@
 Run: python tools/setup-wizard-ui-test.py
 """
 import os
+import re
 import json
 import subprocess
 from pathlib import Path
@@ -28,18 +29,20 @@ class Wizard(unittest.TestCase):
         cls.pw.stop()
 
     def setUp(self):
-        self.ctx = self.browser.new_context(service_workers='block')
+        self.ctx = self.browser.new_context(has_touch=self._testMethodName=='test_dismiss_logs', service_workers='block')
         self.addCleanup(self.ctx.close)
         self.p = self.ctx.new_page()
         self.p.set_default_timeout(2000)
         self.calls, self.unexpected, self.errors = [], [], []
         self.p.on('pageerror', lambda e: self.errors.append(str(e)))
-        self.responses = {'setup/capabilities': {'enabled': True}}
+        self.responses: dict = {'setup/capabilities': {'enabled': True}}
         self.ctx.route('**/*', self.route)
 
     def route(self, route):
         req = route.request
         url = urlsplit(req.url)
+        if url.hostname == 'studio.invalid' and url.path in ('/base/mode-log-fields.js','/base/studio-completion.js'):
+            return route.fulfill(content_type='text/javascript',path=ROOT/'app/public'/Path(url.path).name)
         if url.hostname == 'studio.invalid' and url.path == '/base/studio.html':
             return route.fulfill(content_type='text/html', body='<!doctype html><html><head><title>Studio</title></head><body><section id="device" class="collection"><h1>Device</h1><div id="device-tools"></div></section></body></html>')
         if url.hostname == 'studio.invalid' and url.path.startswith('/base/api/'):
@@ -70,10 +73,74 @@ class Wizard(unittest.TestCase):
         self.assertEqual(self.p.evaluate('Object.entries(localStorage)'), [['lumatess.studio.current-device.v1', 'original']])
         self.assertEqual(self.p.evaluate('sessionStorage.length'), 0)
 
-    def test_launch_and_back_without_device_access(self):
+    def test_dismiss_logs(self):
+        from log_dialog_checks import check_log_dismissal
+        self.responses['setup/capabilities']['networkLog'] = True
+        self.responses['setup/network-log'] = dict(startup=[], events=[], discarded=0)
         self.open()
-        launch = self.button('Set up a Tittle')
-        expect(self.p.locator('#device').get_by_role('button', name='Set up a Tittle')).to_be_visible(timeout=1000)
+        check_log_dismissal(self.p)
+        self.assertEqual([c[0] for c in self.calls], ['setup/capabilities'] + ['setup/network-log'] * 4)
+
+    def test_review_and_copy_local_ap_log_without_device_access(self):
+        self.ctx.new_cdp_session(self.p).send('Emulation.setTimezoneOverride', {'timezoneId':'America/Los_Angeles'})
+        self.responses['setup/capabilities']['networkLog'] = True
+        self.responses['setup/network-log'] = dict(app='Lumatess', version='fixture', build=1, platform='win32', firmware=None, capacity=10000, discarded=0, startup=[dict(time='2026-01-01T00:00:00.000Z',operation='Interface',interface='Ethernet',address='192.0.2.3',family='IPv4',internal=False)], events=[dict(time='2026-01-01T00:00:00.000Z', direction='local', operation='AP setup', step='finish', peer='192.168.1.1', ssid='Tittle-AP', outcome='socket-error', code='ECONNREFUSED'), dict(time='2026-01-01T00:00:01.000Z',direction='local',operation='Discover',step='Network interface',outcome='User selected',interface='Wi-Fi',address='192.0.2.7')])
+        self.open()
+        # Exercise Chromium's trusted copy command under desktop's denied Clipboard API.
+        # Intercept only the final system write in CI; never overwrite the operator's clipboard.
+        self.p.evaluate("""() => {
+          Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw new Error('permission denied')}}});
+          document.addEventListener('copy',e=>{
+            const field=document.activeElement;
+            if(e.isTrusted && field instanceof HTMLTextAreaElement)window.copied=field.value.slice(field.selectionStart,field.selectionEnd);
+            e.preventDefault();
+          });
+        }""")
+        self.button('Logs').click(timeout=1500)
+        field=self.p.get_by_role('textbox',name='Log entries');expect(field).to_have_value(re.compile('ECONNREFUSED'))
+        expect(field).to_have_value(re.compile(r'^16:00:00\.000 \| Interface'));self.assertGreater(field.bounding_box()['height'],300)
+        self.assertGreater(self.p.get_by_role('dialog',name='Logs').bounding_box()['width'],850)
+        expect(field).to_have_value(re.compile('Ethernet.*192.0.2.3'));self.button('Copy log').click();expect(self.button('Copied')).to_be_visible(timeout=1500);self.assertEqual(self.p.evaluate('window.copied'),field.input_value())
+        self.assertIn('Discover | Network interface | User selected | Wi-Fi | 192.0.2.7',field.input_value())
+        self.assertTrue(all(re.match(r'^\d{2}:\d{2}:\d{2}\.\d{3} \|',line) for line in field.input_value().splitlines()))
+        expect(self.p.get_by_text(re.compile(r'^(Startup and|This session only)'))).to_have_count(0)
+        self.assertEqual([c[0] for c in self.calls],['setup/capabilities','setup/network-log'])
+
+    def test_decoded_music_without_hex(self):
+        self.responses['setup/capabilities']['networkLog']=True
+        self.responses['setup/network-log']=dict(startup=[],events=[dict(time='2026-01-01T00:00:00Z',direction='local',operation='Probe',step='current mode',outcome='Current mode: Music',modeFields=dict(presetId=2251,presetVersion=5,brightness=32,micSensitivity=63,frameCount=0,frameInterval=0))])
+        self.open();self.button('Logs').click();field=self.p.get_by_label('Log entries')
+        expect(field).to_have_value(re.compile(re.escape('Preset ID: 2251 | Preset version: 5 | Brightness: 32 | Mic sensitivity: 63 | Frame count: 0 | Frame interval (raw): 0')));self.assertNotIn('Reply:',field.input_value())
+
+    def test_release_reply_policy_local_summer_time_and_hex(self):
+        self.ctx.new_cdp_session(self.p).send('Emulation.setTimezoneOverride', {'timezoneId':'America/Los_Angeles'})
+        self.responses['setup/capabilities']['networkLog']=True
+        data=dict(app='Lumatess',version='1.0.0-rc.1',capacity=10000,discarded=0,startup=[],replyDiagnostics=True,
+                  events=[dict(time='2026-07-01T00:00:00.045Z',direction='local',operation='Probe',step='current mode',outcome='Current mode: Clock',replyHex='70053000000000001300042000ffffffffff0d0a')])
+        self.responses['setup/network-log']=data
+        self.open();self.button('Logs').click()
+        expect(self.p.get_by_role('dialog',name='Logs').get_by_role('checkbox')).to_have_count(0)
+        field=self.p.get_by_label('Log entries');expect(field).to_have_value(re.compile(r'^17:00:00\.045 \| LOCAL.*Current mode: Clock.*70 05 30'))
+        self.button('Close').click();data['version']='1.0.0';self.button('Logs').click()
+        expect(field).to_have_value(re.compile('Current mode: Clock'));self.assertNotIn('Reply:',field.input_value())
+        self.assertFalse(any(call[0]=='setup/reply-diagnostics' for call in self.calls))
+
+    def test_smart_picker_logs_only_rendered_options_and_explicit_choice(self):
+        self.responses['setup/capabilities']['networkLog']=True
+        self.responses['setup/smart-networks']={'networks':[self.association(),dict(self.association(),choice='other',localIp='10.0.0.9')],'pickerLog':7}
+        self.responses['setup/picker-log']={'ok':True}
+        self.pick(SMART)
+        events=lambda:[c[2] for c in self.calls if c[0]=='setup/picker-log']
+        self.assertEqual(events(),[])  # prefetch is not a rendered picker
+        self.button('Continue').click()
+        self.p.get_by_label('Connected Wi-Fi adapter').select_option('other');self.button('Continue').click()
+        expect(self.p.get_by_label('Access point radio BSSID')).to_be_visible()
+        self.assertEqual(events(),[dict(picker=7,event=e,index=i) for e,i in [('displayed',-1),('selected',1),('confirmed',1)]])
+
+    def test_launch_and_escape_without_device_access(self):
+        self.open()
+        launch = self.button('Set up a new Tittle')
+        expect(self.p.locator('#device').get_by_role('button', name='Set up a new Tittle')).to_be_visible(timeout=1000)
         launch.click()
         expect(self.p.get_by_role('dialog').get_by_role('heading')).to_have_text('Set up a new Tittle')
         expect(self.button(AP)).to_be_visible()
@@ -84,7 +151,7 @@ class Wizard(unittest.TestCase):
 
     def pick(self, method):
         self.open()
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         self.button(method).click()
 
     def test_mac_redacted_bssid_stays_editable_with_local_manual_source(self):
@@ -103,7 +170,7 @@ class Wizard(unittest.TestCase):
         pending = []
         self.mac_fixture([self.undecided()])
         self.responses['setup/mac-wifi-autofill'] = pending.append
-        self.open(); self.button('Set up a Tittle').click()
+        self.open(); self.button('Set up a new Tittle').click()
         self.button(SMART).evaluate('(b) => b.click()')
         expect(self.button(SMART)).to_be_visible(timeout=500)
         self.assertEqual(len(self.calls), 1)
@@ -147,7 +214,7 @@ class Wizard(unittest.TestCase):
             proc.stdin.write(json.dumps(dict(path=path, method=method, body=body, ms=elapsed))+'\n'); proc.stdin.flush()
             res = json.loads(proc.stdout.readline()); prompts.append(res['requests'])
             route.fulfill(status=res['status'], json=res['data'])
-        for key in ['setup/capabilities','setup/smart-networks','setup/mac-wifi-autofill']:
+        for key in ['setup/capabilities','setup/smart-networks','setup/picker-log','setup/mac-wifi-autofill']:
             self.responses[key] = forward
         self.p.clock.install(); self.pick(SMART); self.button('Continue').click(); self.button('Continue').click()
         radio = self.p.get_by_label('Access point radio BSSID'); expect(radio).to_have_value('')
@@ -162,7 +229,9 @@ class Wizard(unittest.TestCase):
         expect(self.p.get_by_label('Wi-Fi password')).to_have_value('not sent')
         after = len(self.calls); self.p.clock.fast_forward(60000); self.p.wait_for_timeout(50)
         self.assertEqual(len(self.calls), after); self.assertEqual(prompts[0],0); self.assertEqual(max(prompts),1)
-        self.assertEqual([c for c in self.calls if c[1]!='GET'], [('setup/mac-wifi-autofill','POST',{}, {})])
+        self.assertEqual([c for c in self.calls if c[1]!='GET'], [('setup/mac-wifi-autofill','POST',{}, {}),
+            ('setup/picker-log','POST',dict(picker=1,event='displayed',index=0),{}),
+            ('setup/picker-log','POST',dict(picker=1,event='confirmed',index=0),{})])
 
     def test_mac_permission_scope_and_already_readable_hints(self):
         for caps, method, rows in [({}, AP, []), ({'host':'android'}, SMART, [self.undecided()]),
@@ -214,29 +283,30 @@ class Wizard(unittest.TestCase):
                 expect(self.p.locator('#setup-bssid-hint')).to_contain_text(reason)
                 for name in ['Target Wi-Fi name (SSID)', 'Access point radio BSSID']:
                     field = self.p.get_by_label(name); expect(field).to_have_value(''); expect(field).to_be_editable()
-                self.button('Back').click(); self.button('Continue').click(); self.button('Cancel').click()
+                self.button('Cancel').click()
                 self.assertEqual([c[0] for c in self.calls], ['setup/capabilities', 'setup/smart-networks', 'setup/mac-wifi-autofill'])
 
-    def test_mac_late_authorization_after_back_or_close_cannot_refresh_a_different_visit(self):
-        for leave in ['Back', 'Cancel']:
+    def test_mac_late_authorization_after_escape_or_cancel_cannot_refresh_a_different_visit(self):
+        for leave in ['Escape', 'Cancel']:
             with self.subTest(leave=leave):
                 self.calls.clear(); self.mac_fixture([self.undecided()]); pending = []
                 self.responses['setup/mac-wifi-autofill'] = pending.append
                 self.pick(SMART); self.button('Continue').click(); self.button('Continue').click()
-                self.button(leave).click()
-                if leave == 'Cancel':
-                    self.responses['setup/smart-networks'] = {'networks':[self.association('2', 'Next visit')]}
-                    self.button('Set up a Tittle').click(); self.button(SMART).click(); self.button('Continue').click()
+                if leave == 'Escape': self.p.keyboard.press('Escape')
+                else: self.button('Cancel').click()
+                expect(self.p.get_by_role('dialog')).to_have_count(0)
+                self.responses['setup/smart-networks'] = {'networks':[self.association('2', 'Next visit')]}
+                self.button('Set up a new Tittle').click(); self.button(SMART).click(); self.button('Continue').click()
                 self.button('Continue').click(); name = self.p.get_by_label('Target Wi-Fi name (SSID)')
-                expect(name).to_have_value('Next visit' if leave == 'Cancel' else '')
+                expect(name).to_have_value('Next visit')
                 pending.pop().fulfill(json={'state':'allowed'}); self.p.wait_for_timeout(100)
-                expect(name).to_have_value('Next visit' if leave == 'Cancel' else '')
-                self.assertEqual(sum(c[0]=='setup/smart-networks' for c in self.calls), 2 if leave == 'Cancel' else 1)
+                expect(name).to_have_value('Next visit')
+                self.assertEqual(sum(c[0]=='setup/smart-networks' for c in self.calls), 2)
                 self.assertEqual(sum(c[1]=='POST' for c in self.calls), 1)
                 self.button('Cancel').click()
 
-    def test_mac_pending_read_cannot_update_a_form_after_back_or_cancel(self):
-        for leave in ['Back','Cancel']:
+    def test_mac_pending_read_cannot_update_a_form_after_escape_or_cancel(self):
+        for leave in ['Escape','Cancel']:
             with self.subTest(leave=leave):
                 self.calls.clear(); self.p.clock.install(); self.mac_fixture([self.undecided()])
                 self.responses['setup/mac-wifi-autofill'] = {'state':'undecided'}
@@ -244,15 +314,16 @@ class Wizard(unittest.TestCase):
                 pending = []; self.responses['setup/smart-networks'] = pending.append
                 with self.p.expect_request('**/smart-networks'):
                     self.p.clock.fast_forward(90000)
-                self.button(leave).click()
-                if leave == 'Cancel':
-                    self.responses['setup/smart-networks'] = {'networks':[self.association('2','New visit')]}
-                    self.button('Set up a Tittle').click(); self.button(SMART).click(); self.button('Continue').click()
+                if leave == 'Escape': self.p.keyboard.press('Escape')
+                else: self.button('Cancel').click()
+                expect(self.p.get_by_role('dialog')).to_have_count(0)
+                self.responses['setup/smart-networks'] = {'networks':[self.association('2','New visit')]}
+                self.button('Set up a new Tittle').click(); self.button(SMART).click(); self.button('Continue').click()
                 self.button('Continue').click(); before = len(self.calls)
                 pending.pop().fulfill(json={'networks':[self.association()]})
                 self.p.clock.fast_forward(90000); self.p.wait_for_timeout(50)
                 self.assertEqual(len(self.calls), before)
-                expect(self.p.get_by_label('Target Wi-Fi name (SSID)')).to_have_value('New visit' if leave=='Cancel' else '')
+                expect(self.p.get_by_label('Target Wi-Fi name (SSID)')).to_have_value('New visit')
                 self.assertEqual([c for c in self.calls if c[1]!='GET'], [('setup/mac-wifi-autofill','POST',{}, {})])
                 self.button('Cancel').click()
 
@@ -395,7 +466,7 @@ class Wizard(unittest.TestCase):
         self.assertEqual(sum(c[1]=='POST' for c in self.calls),1)
 
     def test_smart_finish_verified(self):
-        self.completion_result('completed','Tittle joined Wi-Fi; setup complete.')
+        self.completion_result('completed','Tittle confirmed setup completion.')
 
     def test_saved_notice_requires_confirmed_setup_and_distinguishes_save_failure(self):
         self.p.add_init_script("window.saves=0;window.addEventListener('lumatess:setup-saved',()=>window.saves++)")
@@ -410,7 +481,7 @@ class Wizard(unittest.TestCase):
             self.button('Done').click()
 
     def test_smart_finish_no_matching_reply(self):
-        self.completion_result('completion-unconfirmed','Tittle joined Wi-Fi; setup completion not confirmed.')
+        self.completion_result('completion-unconfirmed','Finish attempted. The Tittle did not confirm completion.')
 
     def assert_smart_done(self, outcome):
         dialog = self.p.get_by_role('dialog')
@@ -455,16 +526,16 @@ class Wizard(unittest.TestCase):
         expect(self.p.get_by_label('Target Wi-Fi name (SSID)')).to_have_value('Different')
         self.assertTrue(all(c[1]=='GET' for c in self.calls))
 
-    def test_late_discovery_after_back_never_opens_details(self):
+    def test_late_discovery_after_cancel_never_opens_details(self):
         waiting=[]
         self.responses['setup/smart-networks']=waiting.append
         self.pick(SMART)
         self.button('Continue').click()
         expect(self.button('Continue')).to_be_disabled()
         expect(self.p.get_by_role('dialog').locator('input')).to_have_count(0)
-        self.button('Back').click()
+        self.button('Cancel').click()
         waiting.pop().fulfill(json={'networks':[self.association()]})
-        expect(self.p.get_by_role('dialog')).to_contain_text('5 seconds')
+        expect(self.p.get_by_role('dialog')).to_have_count(0)
         expect(self.p.get_by_role('combobox')).to_have_count(0)
         self.assertTrue(all(c[1]=='GET' for c in self.calls))
 
@@ -481,7 +552,9 @@ class Wizard(unittest.TestCase):
             for field,value in ((ssid,n['ssid']),(radio,n['bssid']),(pw,'')):
                 expect(field).to_be_editable();expect(field).to_have_value(value)
             ssid.fill('manual target');radio.fill('02:00:00:00:00:20');pw.fill('fixture-pass')
-            if n is not third:self.button('Back').click()
+            if n is not third:
+                self.button('Cancel').click()
+                self.button('Set up a new Tittle').click();self.button(SMART).click();self.button('Continue').click()
         self.assertTrue(all(c[1]=='GET' for c in self.calls))
         self.responses['setup/start']={'id':'test','state':'sent'}
         self.button('Send Wi-Fi credentials').click()
@@ -516,7 +589,7 @@ class Wizard(unittest.TestCase):
         self.button('Send Wi-Fi credentials').click()
         self.assert_smart_done('timed out')
         self.p.keyboard.press('Escape')
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         expect(self.button(SMART)).to_be_visible()
         self.assertEqual(sum(c[1]=='POST' for c in self.calls),1)
         self.assertEqual(self.calls[-1],('setup/status','GET',None,{'id':['job']}))
@@ -567,7 +640,7 @@ class Wizard(unittest.TestCase):
         self.responses['setup/status'] = {'id':'job','state':'sent'}
         self.responses['setup/ap-find'] = self.find_reply(found=True)
         self.p.evaluate('Date.now = () => 300000 + performance.timeOrigin + performance.now()')
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         expect(self.button('Done')).to_be_visible()
         self.assertEqual([c[0] for c in self.calls], ['setup/capabilities','setup/ap-check','setup/start','setup/status','setup/ap-find'])
 
@@ -594,7 +667,7 @@ class Wizard(unittest.TestCase):
         with self.p.expect_request('**/ap-purple'):
             self.button('Yes, finish setup').evaluate('(b) => {b.click(); b.click()}')
         self.button('Close').click()
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         expect(self.button('Yes, finish setup')).to_have_count(0)
         waiting.pop().fulfill(status=503,json={'ok':False})
         expect(self.p.get_by_role('status')).to_contain_text('will not be repeated')
@@ -610,7 +683,7 @@ class Wizard(unittest.TestCase):
         self.responses['setup/cancel'] = {'id':'job','state':'cancelled'}
         self.start_ap('ap-await-purple')
         self.button('Not yet').click(); self.p.keyboard.press('Escape')
-        self.button('Set up a Tittle').click(); self.button('Cancel setup').click()
+        self.button('Set up a new Tittle').click(); self.button('Cancel setup').click()
         expect(self.p.get_by_role('status')).to_contain_text('cancelled')
         self.assertEqual([c[0] for c in self.calls if c[1]=='POST'], ['setup/start','setup/cancel'])
 
@@ -636,7 +709,7 @@ class Wizard(unittest.TestCase):
         waiting = []
         self.responses['setup/ap-find'] = waiting.append
         self.start_ap('ap-unconfirmed')
-        self.button('Close').click(); self.button('Set up a Tittle').click()
+        self.button('Close').click(); self.button('Set up a new Tittle').click()
         self.button(AP).click()
         waiting.pop().fulfill(json=self.find_reply(found=True,saved=True))
         expect(self.p.get_by_role('dialog')).to_contain_text('5 seconds')
@@ -738,7 +811,7 @@ class Wizard(unittest.TestCase):
         self.assertGreater(n, 0)
         self.assertLessEqual(n, 130)
         self.button('Done').click()
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         expect(self.button(AP)).to_be_visible()
         self.p.wait_for_timeout(150)
         self.assertEqual(len(self.calls), 3+n)
@@ -759,21 +832,18 @@ class Wizard(unittest.TestCase):
         self.button('Send Wi-Fi credentials').click()
         self.assert_ap_done('unknown')
         self.button('Done').click()
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         self.assert_ap_done('unknown')
         self.assertEqual([c[0] for c in self.calls], ['setup/capabilities','setup/ap-check','setup/start'])
 
-    def test_unsent_credentials_discarded_on_back_cancel_and_pagehide(self):
+    def test_unsent_credentials_discarded_on_cancel_and_pagehide(self):
         self.ap_details()
-        self.button('Back').click()
-        self.button('Continue').click()
-        expect(self.p.get_by_label('Wi-Fi password')).to_have_value('')
-        self.p.get_by_label('Wi-Fi password').fill('not real')
         self.button('Cancel').click()
         expect(self.p.get_by_role('dialog')).to_have_count(0)
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         self.button(AP).click()
         self.button('Continue').click()
+        expect(self.p.get_by_label('Wi-Fi password')).to_have_value('')
         self.p.get_by_label('Target Wi-Fi name (SSID)').fill('fixture')
         self.p.get_by_label('Wi-Fi password').fill('not real')
         self.p.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))")
@@ -790,7 +860,7 @@ class Wizard(unittest.TestCase):
 
     def test_smart_only_desktop_excludes_ap_and_its_retry_guidance(self):
         self.responses['setup/capabilities']={'enabled':True,'methods':['smart']}
-        self.open();self.button('Set up a Tittle').click();expect(self.button(AP)).to_have_count(0)
+        self.open();self.button('Set up a new Tittle').click();expect(self.button(AP)).to_have_count(0)
         self.responses['setup/smart-networks']={'networks':[]};self.button(SMART).click();self.button('Continue').click()
         expect(self.button('Retry')).to_be_visible();expect(self.p.get_by_role('status')).not_to_contain_text('AP setup')
         self.assertTrue(all(c[1]=='GET' for c in self.calls))
@@ -799,7 +869,7 @@ class Wizard(unittest.TestCase):
         for reply in ({'enabled': False}, {'enabled': 'true'}, None):
             self.responses['setup/capabilities'] = reply
             self.open()
-            expect(self.button('Set up a Tittle')).to_have_count(0)
+            expect(self.button('Set up a new Tittle')).to_have_count(0)
         self.assertEqual(len(self.calls), 3)
 
 

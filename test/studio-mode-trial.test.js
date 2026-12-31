@@ -26,7 +26,7 @@ const status=Buffer.alloc(27); status.set([0x60,2,5]);status.write('SimCube',6);
 function fixture(opts={}) {
   const calls=[];
   const server=createStudioServer({modeOptions:{env,verifyAsset:async()=>true,
-    exchange:async(host,port,p,ms)=>{assert.equal(host,ip);assert.equal(port,9999);assert.ok(ms>0 && ms<=2500);calls.push(p.toString('hex'));
+    exchange:async(host,port,p,ms)=>{assert.equal(host,ip);assert.equal(port,9999);assert.equal(ms,p[0]===0x34?5000:2500);calls.push(p.toString('hex'));
       return p[0]===0x60?status:Buffer.from([0,0,p[0],0,13,10]);},...opts}});
   return {calls,get:()=>request(server,''),start:(body,headers)=>request(server,'/start',body,headers)};
 }
@@ -73,20 +73,23 @@ test('failed private asset or fresh status never sends a mode; cache miss or amb
   }
 });
 const slugs='lifting motion sand-min sand analog digital rotation glow illusion block ripple soundtrack sparks color-spectrum spectrum column heartbeat seesaw box'.split(' ');
-test('server uses the recovered ID, version, byte length and SHA-256 pins for every listed slug',async()=>{
+const allPresets=[...slugs,'sound-terrain','shockwave'];
+test('every legacy retail start still verifies the recovered ID, version, byte length and SHA-256',async()=>{
   const pins=[];
-  const f=fixture({verifyAsset:async(_dir,{id,version,size,sha})=>{pins.push([id,version,size,sha]);return true;}});
-  const [status,{presets}]=await f.get();assert.equal(status,200);assert.deepEqual(presets,slugs);
+  const f=fixture({verifyAsset:async(_dir,{id,version,size,sha})=>{pins.push([id,version,size,sha]);return false;}});
+  for(const [i,preset] of slugs.entries()){
+    const [,r]=await f.start({...(i<7?digital:glow),preset});assert.equal(r.code,'asset_unverified');
+  }
   const {createHash}=await import('node:crypto');
-  // Canonical picker-ordered [slug, id, version, length, sha256] from the verified recovery inventory.
-  assert.equal(createHash('sha256').update(JSON.stringify(presets.map((s,i)=>[s,...pins[i]]))).digest('hex'),
+  assert.equal(createHash('sha256').update(JSON.stringify(slugs.map((s,i)=>[s,...pins[i]]))).digest('hex'),
     '8b0fb4c0208c592ce475e13f59418bcf88c07fd4b71fdbb54c28094d39a7f971');
   assert.deepEqual(f.calls,[]);
 });
-test('only explicitly enabled and verified presets appear; GET never contacts the target',async()=>{
-  for(const [changes,presets] of [[{},slugs],[{verifyAsset:async(_dir,r)=>r.id===5684},['glow']],
-      [{env:{...env,LUMATESS_ENABLE_MODE_TRIAL:'0'}},[]],[{env:{...env,LUMATESS_MODE_ASSET_DIR:'relative'}},[]]]){
-    const f=fixture(changes);assert.deepEqual(await f.get(),[200,{presets}]);assert.deepEqual(f.calls,[]);
+test('enablement gates browsing, not individual file availability; GET never reads assets or contacts a peer',async()=>{
+  for(const [config,enabled] of [[env,true],[{...env,LUMATESS_ENABLE_MODE_TRIAL:'0'},false],
+      [{...env,LUMATESS_MODE_ASSET_DIR:'relative'},false]]){
+    const f=fixture({env:config,verifyAsset:()=>assert.fail('unexpected file check')});
+    assert.deepEqual(await f.get(),[200,enabled?{policy:'legacy-trial',presets:allPresets}:{presets:[]}]);assert.deepEqual(f.calls,[]);
   }
 });
 test('start sends fresh status then exactly one retail command, no upload',async()=>{
@@ -94,6 +97,19 @@ test('start sends fresh status then exactly one retail command, no upload',async
     const f=fixture();assert.deepEqual(await f.start(body),[200,{ok:true,preset:body.preset,modeAckVerified:true}]);
     assert.deepEqual(f.calls,['6001000d0a',wire]);
   }
+});
+test('late Clock selection ACK succeeds without retry; the same delay still times Music out',async()=>{
+  await Promise.all([digital,glow].map(async body=>{
+    const ops=[];
+    const f=fixture({exchange:async(_host,_port,p)=>{
+      ops.push(p[0]);if(p[0]===0x60)return status;
+      await new Promise(resolve=>setTimeout(resolve,2900));
+      return Buffer.from([0,0,p[0],0,13,10]);
+    }});
+    const [code,result]=await f.start(body);
+    assert.equal(code,body===digital?200:504);assert.equal(result.modeAckVerified,body===digital);
+    assert.deepEqual(ops,[0x60,body===digital?0x34:0x41]);
+  }));
 });
 test('all recovered presets send their own pinned selection and never upload',async()=>{
   for(const [preset,wire] of [
@@ -180,7 +196,7 @@ test('whole-trial deadline stops late status completion from sending a mode afte
   const [code,result]=await starting;assert.equal(code,504);assert.equal(result.code,'trial_timeout');assert.equal(result.modeAckVerified,false);
   pending.resolve(status);await new Promise(r=>setImmediate(r));assert.deepEqual(ops,[[ip,9999,0x60]]);
 });
-test('missing and same-length wrong private files fail closed on GET and start',async t=>{
+test('missing and same-length wrong retail files remain browsable but cannot start',async t=>{
   const fs=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os');
   const dir=await fs.mkdtemp(join(tmpdir(),'mode-bad-assets-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const f=fixture({env:{...env,LUMATESS_MODE_ASSET_DIR:dir},verifyAsset:undefined});
@@ -188,7 +204,7 @@ test('missing and same-length wrong private files fail closed on GET and start',
     if(exists)for(const [id,size] of [[5390,10164],[4864,2668],[3791,16080],[3790,16084],[3788,66300],[3789,66540],[1555,17156],[5684,2308],[5606,4364],[5551,7612],[5455,2300],[3554,1848],[2251,3752],[1619,2384],[1622,1932],[1620,1752],[2244,9616],[1621,3400],[1623,1288]]){
       const folder=join(dir,'records',String(id));await fs.mkdir(folder,{recursive:true});await fs.writeFile(join(folder,'binaryByte.stored'),Buffer.alloc(size));
     }
-    assert.deepEqual(await f.get(),[200,{presets:[]}]);
+    assert.deepEqual(await f.get(),[200,{policy:'legacy-trial',presets:allPresets}]);
     for(const preset of slugs){
       const body=slugs.indexOf(preset)<7?digital:glow;assert.equal((await f.start({...body,preset}))[1].code,'asset_unverified',preset);
     }

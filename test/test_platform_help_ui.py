@@ -61,6 +61,11 @@ class PlatformHelp(unittest.TestCase):
 
         hosted_android = android and not base.startswith('https://offline.')
         ctx.route('**/*',route); p.goto(base+('studio.html' if android else '')+('#weather' if hosted_android else ''))
+        mark = p.locator('.brand img.mark')
+        mark.evaluate('img => img.decode()')
+        self.assertEqual(mark.evaluate('img => img.currentSrc'), base + 'lumatess-mark.svg')
+        self.assertEqual(p.locator('link[rel=icon]').evaluate('link => link.href'), base + 'lumatess-mark.svg')
+        self.assertEqual(loaded['lumatess-mark.svg'], (ROOT / 'app/public/lumatess-mark.svg').read_bytes())
         pages=['Lamp','Clock','Music','Animation']+([] if hosted_android else ['Weather'])+['Settings']
         tabs=p.get_by_role('navigation',name='Main').get_by_role('tab'); expect(tabs).to_have_text(pages)
         if hosted_android:
@@ -85,15 +90,21 @@ class PlatformHelp(unittest.TestCase):
         expect(p.get_by_role('link',name='GitHub')).to_have_attribute('href','https://github.com/systemrok/lumatess')
         expected=json.loads(subprocess.check_output(['node','--input-type=module','-e',
             "import {guides} from './app/public/platform-guide-content.js'; console.log(JSON.stringify(guides))"],cwd=ROOT,encoding='utf8'))[edition]
-        self.assertEqual(loaded['platform-guide-content.js'],(ROOT/'app/public/platform-guide-content.js').read_bytes())
+        self.assertNotIn('platform-guide-content.js',loaded)
         sys.path.insert(0,str(ROOT/'platforms/desktop'))
         from picker_qa import check_platform_help
         check_platform_help(p,label)  # Same startup click used by the final native suites.
+        self.assertEqual(loaded['platform-guide-content.js'],(ROOT/'app/public/platform-guide-content.js').read_bytes())
         for view,dismiss in [('Lamp','Close'),('Settings','Escape'),('Settings','Back')]:
             p.get_by_role('navigation',name='Main').get_by_role('tab',name=view).click();p.wait_for_load_state('networkidle')
             # Settings reads its adapter list after loading saved devices. Wait for that
             # normal route work before counting calls attributable to opening help.
-            if view=='Settings':expect(p.locator('#power-status')).to_contain_text('No Ethernet or Wi-Fi adapter')
+            if view=='Settings':
+                expect(p.locator('#power-status')).to_contain_text('No Ethernet or Wi-Fi adapter')
+                self.assertEqual(p.url,base+('studio.html' if android else '')+'#settings')
+                if hosted_android or edition=='web':
+                    self.assertTrue(p.evaluate('''() => ['lumatessBeginSetup','lumatessCompleteSetup',
+                        'lumatessCancelSetup','lumatessAndroidSetup'].every(key=>!(key in window))'''))
             before=p.url
             p.evaluate("""()=>{window.helpCalls=[]; if(window.helpGuard)return; window.helpGuard=true;
                 const watch=(obj,key)=>{if(!obj?.[key])return;const old=obj[key];obj[key]=function(...args){window.helpCalls.push([key,args[0],args[1]?.method]);return old.apply(this,args)}};
@@ -103,11 +114,56 @@ class PlatformHelp(unittest.TestCase):
             heading=d.get_by_role('heading',level=2,name=label,exact=True);expect(heading).to_be_visible()
             self.assertTrue(heading.evaluate("(h,html)=>{const t=document.createElement('template');t.innerHTML=html;return h.parentNode.innerHTML===t.innerHTML}",expected))
             article=d.locator('article')
+            self.assertEqual(article.locator('details[open]').count(),0)
+            compact=article.inner_text()
+            self.assertLessEqual(len(compact.split()),550)
+            for term in ['Credits and licenses','OpenWeather','GeoNames','SPIN-R','Check power, network and address.','Use device']:
+                self.assertIn(term,compact)
+            if edition!='web':
+                self.assertIn('without encryption',compact)
+                self.assertEqual(article.locator('details.help-topic > summary').all_text_contents(),['AP setup','Smart setup'])
+            self.assertNotIn('IN NO EVENT',compact)
+            self.assertNotIn('Setup results',article.text_content())
+            self.assertNotIn('This edition uses Electron',article.text_content())
+            self.assertNotIn('Desktop software licenses',article.text_content())
+            self.assertEqual(article.locator('details.notices > summary').all_text_contents(),
+                             ['Open source licenses'] if edition in ('windows','macos') else [])
+            self.assertNotIn('netsh wlan',compact)
             self.assertTrue(article.evaluate('a=>{a.scrollTop=a.scrollHeight;return a.scrollTop>0 && a.scrollWidth<=a.clientWidth}'))
             for toc in d.locator('a[href^="#"]').all():
                 target=toc.get_attribute('href');toc.click()
                 self.assertTrue(d.evaluate("(d,id)=>{const t=d.querySelector('#'+CSS.escape(id.slice(1)));const b=t.getBoundingClientRect();return document.activeElement===t && b.top>=0 && b.top<innerHeight && b.left>=0 && b.right<=innerWidth}",target))
             self.assertEqual(p.url,before)
+            # Follow the offline credits with the keyboard, including expandable licenses.
+            if dismiss=='Close':
+                toc=article.get_by_role('link',name='Credits and licenses',exact=True)
+                toc.focus();toc.press('Enter')
+                expect(article.locator('#licenses')).to_be_focused()
+                self.assertEqual(compact.count('City directory data provided by'),1)
+                self.assertNotIn('Weather and location data',article.text_content())
+                self.assertEqual(article.locator('details.notices').count(),int(edition in ('windows','macos')))
+                for summary in article.locator('details.notices > summary').all():
+                    notices=article.locator('details.notices')
+                    headings=notices.locator('h4')
+                    names=['Electron']+(['Mantle','ReactiveObjC','Squirrel.Mac'] if edition=='macos' else [])
+                    self.assertEqual(headings.all_text_contents(),names)
+                    self.assertEqual(notices.locator('details').count(),0)
+                    expect(headings.first).to_be_hidden()
+                    summary.press('Enter')
+                    for heading in headings.all():expect(heading).to_be_visible()
+                    expect(summary.locator('..')).to_have_attribute('open','')
+                    self.assertTrue(article.evaluate('a=>a.scrollWidth<=a.clientWidth'))
+                    summary.press('Enter')
+                    for heading in headings.all():expect(heading).to_be_hidden()
+                self.assertEqual(article.locator('details.sources').count(),0)
+                self.assertNotIn('Source URLs',article.text_content())
+                titles=['Lumatess MIT License']
+                self.assertEqual(article.locator('details:not([class]) > summary').all_text_contents(),titles)
+                for summary in article.locator('details:not([class]) > summary,details.legal > summary').all():
+                    summary.press('Enter')
+                    expect(summary.locator('..')).to_have_attribute('open','')
+                    self.assertTrue(article.evaluate('a=>a.scrollWidth<=a.clientWidth'))
+                self.assertEqual(p.url,before)
             if dismiss=='Close':d.get_by_role('button',name='Close',exact=True).click()
             elif dismiss=='Escape':p.keyboard.press('Escape')
             else:p.evaluate('history.back()')
@@ -115,6 +171,32 @@ class PlatformHelp(unittest.TestCase):
             expect(p.get_by_role('navigation',name='Main').locator('[aria-current=page]')).to_have_text(view)
             self.assertEqual(p.evaluate('window.helpCalls'),[],(view,dismiss,p.evaluate('window.helpCalls')));self.assertEqual(len(ctx.pages),1)
         self.assertEqual(errors,[]);self.assertEqual(blocked,[])
+
+    def test_native_setup_articles_offline(self):
+        # Mount only the compiled Help articles. No server, app bootstrap or wizard.
+        guides=json.loads(subprocess.check_output(['node','--input-type=module','-e',
+            "import {guides} from './app/public/platform-guide-content.js'; console.log(JSON.stringify(guides))"],cwd=ROOT,encoding='utf8'))
+        ctx=self.browser.new_context(offline=True,viewport={'width':320,'height':568})
+        self.addCleanup(ctx.close)
+        page=ctx.new_page()
+        page.set_content('<dialog id="platform-help" open><article></article></dialog>')
+        page.add_style_tag(path=ROOT/'app/public/studio.css')
+        article=page.locator('article')
+        for edition in ('windows','macos','android'):
+            with self.subTest(edition=edition):
+                article.evaluate('(a,html)=>a.innerHTML=html',guides[edition])
+                for topic in ('smart-setup','ap-setup'):
+                    article.locator('details.help-topic').filter(has=page.locator('#'+topic)).locator('summary').click()
+                    section=article.locator('section.setup-guide').filter(has=page.locator('#'+topic))
+                    self.assertEqual(section.count(),1)
+                    first='Your home Wi-Fi' if topic=='smart-setup' and edition!='android' else 'Your Wi-Fi'
+                    self.assertIn(first,section.locator('h4').first.inner_text())
+                    self.assertIn('without encryption',section.locator('blockquote').inner_text())
+                    self.assertEqual(section.locator('a[href="#setup-results"]').count(),0)
+                    commands={'windows':['netsh wlan show interfaces'],'macos':['sudo wdutil info'],'android':[]}
+                    self.assertEqual(section.locator('code').all_text_contents(),commands[edition] if topic=='smart-setup' else [])
+                    self.assertLessEqual(len(section.inner_text().split()),250)
+                self.assertTrue(article.evaluate('a=>a.scrollWidth<=a.clientWidth'))
 
     def test_release_help_payload(self):
         sys.path.insert(0,str(ROOT/'platforms/desktop'))

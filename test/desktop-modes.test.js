@@ -7,7 +7,7 @@ const music={ip,preset:'glow',intensity:44,sensitivity:53};
 const clock={ip,preset:'digital',brightness:44,local:{year:2028,month:2,day:29,hour:23,minute:58,second:59}};
 test('authenticated desktop offers public cached selections without a private file or implicit device I/O',async()=>{
   const f=fixture();const [s,list]=await f.request(catalog);assert.equal(s,200);
-  assert.deepEqual(list,{policy:'desktop-cached',presets:'lifting motion sand-min sand analog digital rotation glow illusion block ripple soundtrack sparks color-spectrum spectrum column heartbeat seesaw box'.split(' ')});
+  assert.deepEqual(list,{policy:'desktop-cached',presets:'lifting motion sand-min sand analog digital rotation glow illusion block ripple soundtrack sparks color-spectrum spectrum column heartbeat seesaw box sound-terrain shockwave'.split(' ')});
   assert.deepEqual(f.wire,[]);
   assert.equal((await f.request(start,music))[0],403);
   const [,proof]=await f.request(probe,{ip});assert.ok(proof.device.modeSelection);

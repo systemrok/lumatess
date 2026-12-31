@@ -16,9 +16,10 @@ final class ApWifiObservation implements AutoCloseable {
     final ConnectivityManager cm;
     private final Modern modern;
 
-    ApWifiObservation(Context ctx)throws Failure {
+    ApWifiObservation(Context ctx)throws Failure {this(ctx,null);}
+    ApWifiObservation(Context ctx,Network watched)throws Failure {
         this.ctx=ctx; cm=ctx.getSystemService(ConnectivityManager.class); access();
-        modern=Build.VERSION.SDK_INT>=31 ? new Modern() : null;
+        modern=Build.VERSION.SDK_INT>=31 ? new Modern(watched) : null;
         if(modern!=null){
             NetworkRequest request=new NetworkRequest.Builder().clearCapabilities()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
@@ -35,16 +36,34 @@ final class ApWifiObservation implements AutoCloseable {
     }
     private static final class Modern extends ConnectivityManager.NetworkCallback {
         final Observations<Network,WifiInfo> seen=new Observations<>();
-        Modern(){super(FLAG_INCLUDE_LOCATION_INFO);}
+        private Network watched;
+        Modern(Network watched){super(FLAG_INCLUDE_LOCATION_INFO);this.watched=watched;}
+        synchronized void stopWatching(){watched=null;}
         @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){
             Object t=caps.getTransportInfo();seen.info(n,t instanceof WifiInfo?(WifiInfo)t:null);
         }
         @Override public void onBlockedStatusChanged(Network n,boolean value){seen.blocked(n,value);}
-        @Override public void onLost(Network n){seen.lost(n);}
+        @Override public synchronized void onLost(Network n){
+            seen.lost(n);
+            // Observation only, not attribution of the disconnect to Android.
+            if(n.equals(watched)){
+                watched=null;
+                SetupLog.AP.record(SetupLog.Event.AP_NETWORK_LOST);
+            }
+        }
     }
     static final class Radio {
-        final Network net;final String bssid;final Integer legacyIp;
-        Radio(Network n,String b,Integer ip){net=n;bssid=b;legacyIp=ip;}
+        final Network net;final String ssid,bssid;final Integer legacyIp;
+        Radio(Network n,String observed,String b,Integer ip){net=n;ssid=observed.substring(1,observed.length()-1);bssid=b;legacyIp=ip;}
+    }
+    @SuppressWarnings("deprecation")
+    WifiInfo wifiInfo(Network n)throws Failure {
+        access();
+        if(modern!=null)return modern.seen.current(n);
+        WifiManager wm=ctx.getApplicationContext().getSystemService(WifiManager.class);
+        WifiInfo info=wm==null?null:wm.getConnectionInfo();
+        if(info==null)throw new Failure(Reason.NO_INFO);
+        return info;
     }
     // Enumerate visible handles for ambiguity/VPN checks only. Synchronous capabilities
     // do not supply the modern SSID; only the flagged callback for the chosen handle does.
@@ -56,20 +75,27 @@ final class ApWifiObservation implements AutoCloseable {
                 NetworkCapabilities c=cm.getNetworkCapabilities(n);if(c==null)throw new Failure(Reason.PENDING);
                 boolean w=c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
                 vpn|=c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||w&&(!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR));
+                // Ignore only the same positively idle, addressless Wi-Fi Direct
+                // placeholder as the control path. Mixed/VPN transports still veto.
+                if(w && !n.equals(cm.getActiveNetwork()) && WifiPeer.idleP2p(cm,n,c))continue;
                 if(w)wifi.add(n);
             }
             Network active=defaultOnly?cm.getActiveNetwork():null;
             if(defaultOnly&&active==null)throw new Failure(Reason.NOT_DEFAULT);
             Network n=pick(wifi,vpn,defaultOnly?active:null);
-            WifiInfo w;Integer ip=null;
-            if(modern!=null)w=modern.seen.current(n);
-            else {
-                WifiManager wm=ctx.getApplicationContext().getSystemService(WifiManager.class);
-                w=wm==null?null:wm.getConnectionInfo();if(w!=null)ip=w.getIpAddress();
+            WifiInfo w=wifiInfo(n);
+            Integer ip=modern==null?w.getIpAddress():null;
+            // Before API 31 WifiInfo is global. Check it against the selected home
+            // network on every observation; the non-default AP has its own proof.
+            if(defaultOnly && ip!=null){
+                byte[] source;
+                try{source=WifiPeer.source(WifiPeer.link(cm,n)).getAddress().getAddress();}
+                catch(java.io.IOException e){throw new Failure(Reason.SOURCE);}
+                if(!ApLinkProof.matchesIp(source,ip))throw new Failure(Reason.SOURCE_MISMATCH);
             }
-            if(w==null)throw new Failure(Reason.NO_INFO);
-            return new Radio(n,radio(w.getSSID(),expected,w.getBSSID()),ip);
+            String observed=w.getSSID();
+            return new Radio(n,observed,radio(observed,expected,w.getBSSID()),ip);
         }catch(SecurityException e){throw new Failure(Reason.NETWORK_ACCESS);}
     }
-    public void close(){if(modern!=null)cm.unregisterNetworkCallback(modern);}
+    public void close(){if(modern!=null){modern.stopWatching();cm.unregisterNetworkCallback(modern);}}
 }

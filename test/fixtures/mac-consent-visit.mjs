@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {createStudioServer} from '../../app/src/server.js';
 import {createMacWifiAutofill,readMacHints,listMacWifiRows} from '../../app/src/setup-mac.js';
 import {smartNetworks} from '../../app/src/setup-smart.js';
-const routes=new Set(['setup/capabilities','setup/smart-networks','setup/mac-wifi-autofill']);
+const routes=new Set(['setup/capabilities','setup/smart-networks','setup/picker-log','setup/mac-wifi-autofill']);
 const key=randomUUID(), list=()=>[{interface:'en7',address:'10.88.254.13',netmask:'255.255.255.0'}];
 let elapsed=0,opened,requests=0;
 const binding={authorization:()=>opened!==undefined && elapsed-opened>=90000?'allowed':'undecided',

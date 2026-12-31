@@ -12,6 +12,10 @@ public class LocalWifiHarness {
     static void denied(String reason,Guard guard)throws Exception {
         try{guard.run();throw new AssertionError("Expected rejection: "+reason);}catch(IOException e){assert e.getMessage().contains(reason):e.getMessage();}
     }
+    static void deniedTransport(Guard guard)throws Exception {
+        try{guard.run();throw new AssertionError("Expected transport rejection");}
+        catch(WifiPeer.Failure f){assert f.reason==ApNetworkCheck.Reason.VPN:f.reason;}
+    }
     static void idleP2p() throws Exception {
         Network home=net(TRANSPORT_WIFI), p2p=net(TRANSPORT_WIFI);
         ConnectivityManager cm=new ConnectivityManager(); cm.active=home;
@@ -33,9 +37,9 @@ public class LocalWifiHarness {
         p2p.link.routes.add(new RouteInfo()); denied("Multiple",()->WifiPeer.select(cm)); p2p.link.routes.clear();
         p2p.caps.caps.clear(); denied("Multiple",()->WifiPeer.select(cm)); p2p.caps.caps.add(NET_CAPABILITY_WIFI_P2P);
         p2p.caps.caps.add(NET_CAPABILITY_INTERNET); denied("Multiple",()->WifiPeer.select(cm)); p2p.caps.caps.remove(NET_CAPABILITY_INTERNET);
-        p2p.caps.transports.add(TRANSPORT_VPN); denied("VPN",()->WifiPeer.select(cm)); p2p.caps.transports.remove(TRANSPORT_VPN);
-        p2p.caps.transports.add(TRANSPORT_CELLULAR); denied("mixed",()->WifiPeer.select(cm)); p2p.caps.transports.remove(TRANSPORT_CELLULAR);
-        p2p.caps.notVpn=false; denied("VPN",()->WifiPeer.select(cm)); p2p.caps.notVpn=true;
+        p2p.caps.transports.add(TRANSPORT_VPN); deniedTransport(()->WifiPeer.select(cm)); p2p.caps.transports.remove(TRANSPORT_VPN);
+        p2p.caps.transports.add(TRANSPORT_CELLULAR); deniedTransport(()->WifiPeer.select(cm)); p2p.caps.transports.remove(TRANSPORT_CELLULAR);
+        p2p.caps.notVpn=false; deniedTransport(()->WifiPeer.select(cm)); p2p.caps.notVpn=true;
         LinkProperties saved=p2p.link; p2p.link=null; denied("Multiple",()->WifiPeer.select(cm)); p2p.link=saved;
         p2p.state=null; denied("Multiple",()->WifiPeer.select(cm));
     }
@@ -50,10 +54,10 @@ public class LocalWifiHarness {
         cm.active=wifi;assert wifi==WifiPeer.select(cm);
         cm.active=null;assert wifi==WifiPeer.select(cm); // no internet default, connected app-visible Wi-Fi
         Network vpn=net(TRANSPORT_VPN);cm.active=vpn;cm.all=new Network[]{cell,wifi,vpn};
-        denied("VPN",()->WifiPeer.require(cm,wifi,peer));cm.active=cell;
-        denied("VPN",()->WifiPeer.select(cm)); // non-default VPN still not bypassed
+        deniedTransport(()->WifiPeer.require(cm,wifi,peer));cm.active=cell;
+        deniedTransport(()->WifiPeer.select(cm)); // non-default VPN still not bypassed
         cm.all=new Network[]{cell,wifi};wifi.caps.transports.add(TRANSPORT_CELLULAR);
-        denied("mixed",()->WifiPeer.select(cm));wifi.caps.transports.remove(TRANSPORT_CELLULAR);
+        deniedTransport(()->WifiPeer.select(cm));wifi.caps.transports.remove(TRANSPORT_CELLULAR);
         wifi.state.state=NetworkInfo.DetailedState.BLOCKED;denied("blocked",()->WifiPeer.require(cm,wifi,peer));
         wifi.state.state=NetworkInfo.DetailedState.DISCONNECTED;denied("not connected",()->WifiPeer.select(cm));
         wifi.state.state=NetworkInfo.DetailedState.CONNECTED;Network replacement=net(TRANSPORT_WIFI);

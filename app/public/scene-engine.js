@@ -124,9 +124,9 @@ point 3 0 3 224 97 10
 fall 0 3 2 0 148 181 198
 path 3 1 74 110 140 1,4,1;2,5,1;3,4,1`;
 
-export const STARTER_SOURCE = `# Snow Globe at Midnight — 9004 v2
+export const STARTER_SOURCE = `# Snow Globe — 9004 v2
 # Eight snowflakes pass a cranberry cottage. All coordinates fit the 8×8×8 Tittle.
-title Snow Globe at Midnight
+title Snow Globe
 
 # The fast lanes repeat every 18 phases and the slow lanes every 27.
 # They meet again at phase 54. The preview tick below is illustrative:

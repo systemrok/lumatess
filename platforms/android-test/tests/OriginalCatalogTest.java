@@ -18,7 +18,7 @@ public class OriginalCatalogTest {
     }
     public static void main(String[] args)throws Exception{
         Path root=Paths.get(args[0]), originals=Paths.get(args[1]);
-        String[] slugs={"magnetic-sand","spiral-comet","prism-tide","neon-relay","snow-globe-at-midnight","pocket-loom","lighthouse-keeper"};
+        String[] slugs={"magnetic-sand","spiral-comet","prism-tide","neon-relay","snow-globe-at-midnight","pocket-loom","lighthouse-keeper","droplight"};
         for(String slug:slugs){
             OriginalCatalog c=OriginalCatalog.load((k,n)->asset(root,k,n),slug);
             assert c.factory.size()==138 && c.factory.contains(94) && c.factory.contains(6265);
@@ -42,6 +42,6 @@ public class OriginalCatalogTest {
                 return b;
             },"magnetic-sand"));
         }
-        System.out.println("Verified seven packaged gallery assets, Factory exclusion inventory and tamper refusals.");
+        System.out.println("Verified eight packaged gallery assets, Factory exclusion inventory and tamper refusals.");
     }
 }

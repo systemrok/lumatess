@@ -1,5 +1,8 @@
 // Local illustration only. This module has no target, selection or transport capability.
 
+// Sort picker labels only, never the playback catalogs.
+export const alphabetic = new Intl.Collator('en', { sensitivity: 'base' });
+
 const controllers = new WeakMap();
 // Keep native button activation (including click-only assistive technology).
 // Space activates on keyup, Enter on keydown, and pointer click after pointerup.
@@ -39,9 +42,9 @@ export function guardButtonGesture(button, epoch) {
   }, true);
 }
 export function desktopPreviews(doc) {
-  if (doc.documentElement.dataset.helpEdition === 'android') return null;
+  // Android uses the same document-wide controller, with tap instead of hover.
   if (controllers.has(doc)) return controllers.get(doc);
-  const controller=createPreviewController(doc);
+  const controller=createPreviewController(doc,{hover:doc.documentElement.dataset.helpEdition!=='android'});
   controllers.set(doc,controller);return controller;
 }
 // Android preset taps use the same selection controller, without synthetic hover/focus.
@@ -49,8 +52,17 @@ export function createPreviewController(doc, {hover=true, enabled=()=>true}={}) 
   const win = doc.defaultView, reduced = win.matchMedia('(prefers-reduced-motion: reduce)'),
     mouse = win.matchMedia('(any-hover: hover)'), starts = new WeakMap();
   let over, focus, selected, active, stop, keyboard = true, suspended = false;
+  let candidate, dwell;
+  function cancelHover() {
+    if (candidate) win.clearTimeout(dwell);
+    candidate = null;
+  }
   const visible = card => card?.isConnected && !card.closest('[hidden],[inert]') && card.getClientRects().length;
   function refresh() {
+    // Never resume a stale tap when returning to a tab, category or app.
+    if (selected && (!starts.has(selected) || !visible(selected) || !enabled() || reduced.matches || doc.hidden || suspended)) selected=null;
+    if (candidate && (!starts.has(candidate) || !visible(candidate) || !enabled() || !mouse.matches ||
+        reduced.matches || doc.hidden || suspended)) cancelHover();
     if (!starts.has(over) || !visible(over) || !mouse.matches) over = null;
     if (!starts.has(focus) || !visible(focus)) focus = null;
     const next = (enabled() && !reduced.matches && !doc.hidden && !suspended &&
@@ -66,7 +78,7 @@ export function createPreviewController(doc, {hover=true, enabled=()=>true}={}) 
   doc.addEventListener('keydown', () => { keyboard = true; }, true);
   doc.addEventListener('pointerdown', e => {
     keyboard = false; focus = null;
-    if (e.pointerType !== 'mouse') over = null;
+    if (e.pointerType !== 'mouse') { cancelHover(); over = null; }
     refresh();
   }, true);
   reduced.addEventListener('change', refresh); mouse.addEventListener('change', refresh);
@@ -78,10 +90,20 @@ export function createPreviewController(doc, {hover=true, enabled=()=>true}={}) 
     register(card, start) {
       starts.set(card, start);
       card.addEventListener('pointerenter', e => {
-        if (hover && e.pointerType === 'mouse' && mouse.matches) { over = card; refresh(); }
+        if (!hover || e.pointerType !== 'mouse' || !mouse.matches) return;
+        cancelHover();
+        candidate = card;
+        dwell = win.setTimeout(() => {
+          if (candidate !== card) return;
+          candidate = null; over = card; refresh();
+        }, 125);
+        refresh();
       });
-      card.addEventListener('pointerleave', () => { if (over === card) { over = null; refresh(); } });
-      card.addEventListener('focus', () => { if (hover && keyboard) { over = null; focus = card; refresh(); } });
+      card.addEventListener('pointerleave', () => {
+        if (candidate === card) cancelHover();
+        if (over === card) { over = null; refresh(); }
+      });
+      card.addEventListener('focus', () => { if (hover && keyboard) { cancelHover(); over = null; focus = card; refresh(); } });
       card.addEventListener('blur', () => { if (focus === card) { focus = null; refresh(); } });
     }};
   return controller;

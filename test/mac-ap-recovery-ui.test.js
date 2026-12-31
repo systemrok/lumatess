@@ -1,0 +1,5 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {runInNewContext} from 'node:vm';
+const ui=readFileSync(new URL('../app/public/setup-wizard.js',import.meta.url),'utf8');const fn=ui.match(/^  function result\(\)\{[^]*?^  \}/m)[0];
+for(const [state,flag,reason,title,action] of [['sending',true,null,'Checking your connection to Tittle-AP…',null],['ap-rejoin',false,'uncertain','Couldn’t verify Tittle-AP','Check again'],['ap-rejoin',false,'away','Reconnect to Tittle-AP','Check connection']])test(`Mac AP status: ${title}`,()=>{
+ const headings=[],labels=[],inert=()=>{};const ctx={job:{state,attempted:true,linkChecking:flag,rejoinReason:reason},macHost:true,method:'ap',winAPPrepare:false,screen:t=>headings.push(t),waiting:t=>headings.push(t),dialog:{dataset:{}},actions:{},main:{},node:inert,settings:inert,button:(_p,t)=>labels.push(t),cancelButton:inert,schedule:inert,connectionGuide:inert};runInNewContext(`(${fn})`,ctx)();assert.deepEqual(headings,[title]);assert.deepEqual(labels,action?[action]:[]);
+});

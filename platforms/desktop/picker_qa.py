@@ -21,10 +21,10 @@ def exercise_header(page, *, android=False, capture=None):
     from urllib.parse import urljoin
     menu=page.get_by_role('combobox',name='Device',exact=True);power=page.locator('#device-power')
     msg=page.locator('header [role=status]');details=page.get_by_role('button',name='Details',exact=True)
-    ip,name=('10.77.0.11','Old alias') if android else ('192.0.2.13','Workshop')
+    ip,name=('10.77.0.11','Workshop') if android else ('192.0.2.13','Workshop')
     url=lambda route:urljoin(page.url, 'api/'+route)
     saved,probe=url('saved-tittles'),url('probe');held=[];states={}
-    device={'ipAddress':ip,'name':name,'customName':True,'source':'device-info','macAddress':'02:00:00:00:00:13'}
+    device={'ipAddress':ip,'name':name,'customName':False,'source':'device-info','macAddress':'02:00:00:00:00:13'}
     offline={'ipAddress':'192.0.2.14','name':'Shelf'}
     rows=[device]
     storage=page.evaluate('Object.entries(localStorage)')
@@ -38,10 +38,16 @@ def exercise_header(page, *, android=False, capture=None):
             held.append(r);return
         if req.method=='GET' and req.url in (url('studio/modes'),url('setup/capabilities')):return r.fallback()
         unexpected.append((req.method,req.url));return r.abort()
+    def reply_android(index,op,body,result):
+        page.wait_for_function('i => window.headerCalls?.length > i',arg=index,timeout=3000)
+        calls=page.evaluate('window.headerCalls')
+        assert len(calls)==index+1 and calls[index]['op']==op and calls[index]['body']==body,calls
+        page.evaluate('([id,r])=>window.androidReply(id,r)',[calls[index]['id'],result])
     def finish(index,result):
         if android:
-            calls=page.evaluate('window.headerCalls');assert len(calls)==1 and calls[0]['op']=='probe' and calls[0]['body']=={'ip':ip,'timeoutMs':3000},calls
-            page.evaluate('r=>window.androidReply(window.headerCalls[0].id,r)',result)
+            # Each reload starts a new bridge. Its inventory read serializes the saved-device probe.
+            reply_android(0,'interfaces',{}, {'interfaces':[]})
+            reply_android(1,'probe',{'ip':ip,'timeoutMs':3000},result)
         else:
             assert len(held)==index+1;held[index].fulfill(json=result)
     def measure(label):
@@ -65,9 +71,11 @@ def exercise_header(page, *, android=False, capture=None):
         finish(0,{'ok':False,'error':reason})
         expect(msg).to_contain_text(name);expect(details).to_be_visible();expect(power).to_be_disabled();expect(menu).to_have_value(ip);measure('error')
         details.click();dlg=page.get_by_role('dialog');expect(dlg).to_contain_text(reason);dlg.get_by_role('button',name='Close',exact=True).click();expect(dlg).to_be_hidden();expect(details).to_be_focused()
+        if android:assert page.evaluate('window.headerCalls.length')==2
         page.reload();expect(menu).to_have_value(ip);expect(msg).to_contain_text('Checking '+name)
         finish(1,{'ok':True,'device':device})
-        expect(msg).to_have_text(name+' connected.');expect(power).to_be_enabled();expect(details).to_be_hidden();measure('ok');expect(msg).to_have_text('');expect(power).to_be_enabled()
+        expect(msg).to_have_text(name+' connected.');expect(power).to_be_enabled();expect(details).to_be_hidden();measure('ok')
+        expect(msg).to_have_text('',timeout=6500);expect(power).to_be_enabled()
         if not android:
             # A manual switch away from a verified device must retain only the new label.
             rows.append(offline)
@@ -80,7 +88,7 @@ def exercise_header(page, *, android=False, capture=None):
             expect(page.locator('#lamp-wheel')).to_be_visible();page.locator('#lamp-wheel').press('ArrowRight')  # Local exploration; guard rejects any device write.
             expect(page.locator('#selection-mode')).to_have_text('')
         assert not unexpected,unexpected
-        if android:assert len(page.evaluate('window.headerCalls'))==1
+        if android:assert page.evaluate('window.headerCalls.length')==2
         assert page.evaluate('Object.entries(localStorage)')==before_verify
         print('RC12_HEADER '+json.dumps({'states':states,'probesIntercepted':2 if android else len(held),'manualOfflineSelection':None if android else offline,'deviceWrites':0}),flush=True)
     finally:
@@ -104,14 +112,14 @@ def card_titles(cards):
     return labels
 
 
-def selected(page, card):
-    expect(card).to_have_attribute('aria-pressed', 'true')
-    expect(page.locator('#panel-animation .factory-card[aria-pressed="true"]')).to_have_count(1)
+def plain_action(page, card):
+    expect(card).to_be_visible()
+    expect(page.locator('#panel-animation .factory-card[aria-pressed], #panel-animation .factory-card[aria-selected], #panel-animation .preset-check')).to_have_count(0)
     expect(page.locator('#panel-animation dialog, #panel-animation [role="dialog"], #panel-animation .studio-play-button')).to_have_count(0)
     expect(page.locator('dialog[open], [role="dialog"]:visible')).to_have_count(0)
 
 
-def motion(card, path):
+def decoded_art(card, path):
     img = card.locator('.factory-image img')
     expect(img).to_have_attribute('src', path)
     img.evaluate('img=>img.decode()'); assert img.evaluate('img=>img.naturalWidth > 0')
@@ -142,23 +150,30 @@ def check_unavailable_presets(page, grid, count):
 
 
 def check_native_animation(page, rows, originals, capture=None):
-    # No verified device: selections preview in-place, while the request guard denies writes.
+    # No verified device: browsing and attempted activation must not send.
     page.emulate_media(reduced_motion='no-preference')
     page.get_by_role('tab', name='Animation', exact=True).click()
     ordered = check_factory(page, rows)
     matrix = next(r for r in ordered if r['id']==5305)
     card = page.get_by_role('button', name=matrix['name'], exact=True)
-    card.click(); selected(page,card); motion(card,'factory-pack/'+matrix['motion']+'?v='+matrix['motionSha256'])
+    card.hover(); decoded_art(card,'factory-pack/'+matrix['motion']+'?v='+matrix['motionSha256'])
+    card.click(); plain_action(page,card); page.mouse.move(0,0)
+    decoded_art(card,'factory-pack/'+matrix['poster']+'?v='+matrix['posterSha256'])
     credit=page.get_by_text('Factory animations copyright 2016 SPIN-R Ltd.',exact=True)
     expect(credit).to_be_visible()
     if capture: credit.scroll_into_view_if_needed(); page.screenshot(path=capture/'factory-notice.png')
     collection, category = catalog_selectors(page); collection.select_option('originals'); expect(category).to_be_hidden()
     expect(credit).not_to_be_visible()
-    cards=page.locator('#originals-library .factory-card:visible'); expect(cards).to_have_count(7)
+    cards=page.locator('#originals-library .factory-card:visible'); expect(cards).to_have_count(8)
+    originals = sorted(originals, key=lambda row: row['title'].casefold())
     assert card_titles(cards)==[r['title'] for r in originals]
+    collection.focus()
     for index,row in enumerate(originals):
-        card=cards.nth(index); card.focus(); card.press('Enter'); selected(page,card)
-        motion(card,'originals/'+row['slug']+'/motion.webp')
+        page.keyboard.press('Tab'); card=cards.nth(index); expect(card).to_be_focused()
+        decoded_art(card,'originals/'+row['slug']+'/motion.webp')
+        card.press('Enter'); plain_action(page,card)
+        if index:decoded_art(cards.nth(index-1),'originals/'+originals[index-1]['slug']+'/poster.webp')
+    page.keyboard.press('Tab'); decoded_art(card,'originals/'+row['slug']+'/poster.webp')
     if capture: page.screenshot(path=capture/'originals.png')
     return {'factoryCards':len(ordered),'factoryNotice':'Factory animations copyright 2016 SPIN-R Ltd.',
             'originalsDecodedMotion':[r['title'] for r in originals]}

@@ -18,8 +18,9 @@ async function request(file,method='GET') {
     }).on('error',reject).end();
   });
 }
-test('all 38 approved assets are served byte-exact with image MIME, and are the only Docker directory exceptions',async()=>{
-  assert.equal(Object.keys(approval).length,38);
+test('all 42 gallery assets are served byte-exact with image MIME, and are the only Docker directory exceptions',async()=>{
+  assert.equal(Object.keys(approval).length,42);
+  for (const name of ['sound-terrain.png','sound-terrain.webp','shockwave.png','shockwave.webp']) assert.ok(approval[name],name);
   const prefix='!app/public/preset-previews/';
   const rules=(await readFile(new URL('../.dockerignore',import.meta.url),'utf8')).split(/\r?\n/);
   assert.deepEqual(rules.filter(r=>r.startsWith(prefix)&&r!==prefix).map(r=>r.slice(prefix.length)).sort(),Object.keys(approval).sort());

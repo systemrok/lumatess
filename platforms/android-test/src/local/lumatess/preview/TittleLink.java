@@ -49,31 +49,39 @@ final class TittleLink {
             network.bindSocket(socket);
             socket.bind(new InetSocketAddress(local, 0));
             socket.connect(new InetSocketAddress(target, PORT), remaining(deadline));
+            if(packet[0]==0x60)TittleStatus.awaitStatus(target,deadline);
             socket.setSoTimeout(remaining(deadline));
             if (!local.equals(WifiPeer.require(cm,network,target))) throw new IOException("Wi-Fi address changed. Probe again.");
             beforeWrite.check();
             java.io.OutputStream output=socket.getOutputStream();
             if(progress!=null)progress.accept("unknown"); // A partial write is possible.
+            remaining(deadline);
             output.write(packet);
+            remaining(deadline);
             output.flush();
             if(progress!=null)progress.accept("sent-unverified");
-            InputStream input = socket.getInputStream();
-            ByteArrayOutputStream reply = new ByteArrayOutputStream();
-            byte[] chunk=new byte[maxReply+1];
-            while (true) {
-                socket.setSoTimeout(remaining(deadline));
-                int count = input.read(chunk,0,Math.min(chunk.length,maxReply+1-reply.size()));
-                if (count < 0) break;
-                reply.write(chunk,0,count);
-                if (reply.size() > maxReply) throw new IOException("Oversized device reply.");
-                byte[] data = reply.toByteArray();
-                boolean frameLength = packet[0] == 0x60 ? (data.length == 27 || data.length == 29) : data.length >= 2;
-                if (frameLength && data[data.length - 2] == 13 && data[data.length - 1] == 10) break;
-            }
-            return reply.toByteArray();
+            return readReply(socket,packet[0],maxReply,deadline);
         } finally {
             try { socket.close(); } catch (IOException ignored) {}
         }
+    }
+
+    static byte[] readReply(Socket socket,byte opcode,int maxReply,long deadline)throws IOException {
+        InputStream input = socket.getInputStream();
+        ByteArrayOutputStream reply = new ByteArrayOutputStream();
+        byte[] chunk=new byte[maxReply+1];
+        while (true) {
+            socket.setSoTimeout(remaining(deadline));
+            int count = input.read(chunk,0,Math.min(chunk.length,maxReply+1-reply.size()));
+            if (count < 0) break;
+            ModeSocket.received(chunk,0,count);
+            reply.write(chunk,0,count);
+            if (reply.size() > maxReply) throw new IOException("Oversized device reply.");
+            byte[] data = reply.toByteArray();
+            boolean frameLength = opcode == 0x60 ? (data.length == 27 || data.length == 29) : data.length >= 2;
+            if (frameLength && data[data.length - 2] == 13 && data[data.length - 1] == 10) break;
+        }
+        return reply.toByteArray();
     }
 
     static int remaining(long deadline) throws SocketTimeoutException {

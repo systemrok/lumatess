@@ -27,8 +27,8 @@ public class ApProvisionTest {
  static void run(String variant)throws Exception {
   try(Link l=new Link()){
    ApProvision job=new ApProvision(l,100,600,500);if(variant.equals("switched"))l.failAt=2;
-   String ssid="Lab",pass="fixture";
-   byte[] expect={112,7,76,97,98,0,102,105,120,116,117,114,101,0,(byte)192,(byte)168,1,77,13,10};
+   String ssid="Lab",pass="fixture8";
+   byte[] expect={112,7,76,97,98,0,102,105,120,116,117,114,101,56,0,(byte)192,(byte)168,1,77,13,10};
    FutureTask<String> task=new FutureTask<>(()->job.send(ssid,pass,()->{}));new Thread(task).start();
    try(Socket s=l.peer.accept()){
     if(variant.equals("switched")){eq(s.getInputStream().read(),-1);eq(task.get(),"not-sent");return;}
@@ -36,20 +36,27 @@ public class ApProvisionTest {
    }
    if(variant.equals("negative")){String outcome=task.get(2,TimeUnit.SECONDS);eq(outcome,"credentials-unconfirmed");eq(l.connects,1);eq(job.mayHandoff(outcome),false);eq(job.receipt(outcome).contains("Unexpected credential reply"),true);return;}
    if(variant.equals("credential-ack-lost")){String outcome=task.get();eq(outcome,"credentials-unconfirmed");checkReceipt(job,outcome,false,false,false);eq(l.connects,1);return;}
-   if(variant.equals("malformed"))try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){cb.getOutputStream().write(new byte[]{112,4,76,0,2,17,34,51,68,85,10,0,1,2,13,10});}
+   if(variant.equals("malformed")){
+    try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){cb.getOutputStream().write(new byte[]{112,4,76,0,2,17,34,51,68,85,10,0,1,2,13,10});}
+    String outcome=task.get(2,TimeUnit.SECONDS);eq(job.mayHandoff(outcome),false);
+    eq(job.receipt(outcome).contains("AP finish was not sent."),true);eq(l.connects,1);return;
+   }
    if(variant.equals("report"))try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){
     cb.getOutputStream().write(new byte[]{112,8,76,0,2,17,34,51,68,85,10,0,1,2,13,10});}
    else {long until=System.nanoTime()+1_500_000_000L;while(!job.awaitingPurple() && System.nanoTime()<until)Thread.sleep(5);eq(job.awaitingPurple(),true);
     if(variant.equals("cancel")){job.cancel();String outcome=task.get();eq(outcome,"finish-not-sent");eq(job.receipt(outcome).contains("Wait cancelled"),true);return;}
-    if(variant.equals("no")||variant.equals("malformed")){String outcome=task.get();eq(outcome,"finish-not-sent");checkReceipt(job,outcome,true,false,false);eq(l.connects,1);return;}
+    if(variant.equals("no")){String outcome=task.get();eq(outcome,"finish-not-sent");checkReceipt(job,outcome,true,false,false);eq(l.connects,1);return;}
     if(variant.equals("route"))l.failFinish=true;
-    if(variant.equals("late-race"))try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){cb.getOutputStream().write(new byte[]{112,8,76,0,2,17,34,51,68,85,10,0,1,2,13,10});}
     if(variant.equals("finish-switched"))l.failAt=l.checks+2;
     job.purple();job.purple();
    }
    if(variant.equals("route")){eq(task.get(),"finish-not-sent");return;}
-   try(Socket s=l.peer.accept()){if(variant.equals("finish-switched")){eq(s.getInputStream().read(),-1);eq(task.get(),"finish-not-sent");return;}eq(Arrays.equals(read(s,4),FIN),true);if(!variant.equals("lost")){s.getOutputStream().write(0);s.getOutputStream().flush();Thread.sleep(5);s.getOutputStream().write(new byte[]{0,13,10});}}
+   try(Socket s=l.peer.accept()){if(variant.equals("finish-switched")){eq(s.getInputStream().read(),-1);eq(task.get(),"finish-not-sent");return;}eq(Arrays.equals(read(s,4),FIN),true);
+    // Make the race deterministic: first callback arrives after FIN but before ACK.
+    if(variant.equals("late-race"))try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){cb.getOutputStream().write(REPORT);}
+    if(!variant.equals("lost")){s.getOutputStream().write(0);s.getOutputStream().flush();Thread.sleep(5);s.getOutputStream().write(new byte[]{0,13,10});}}
    String outcome=task.get();eq(outcome,variant.equals("lost")?"finish-unconfirmed":"finish-acknowledged");
+   if(variant.equals("late-race"))eq(job.mayHandoff(outcome),false);
    if(variant.equals("report")||variant.equals("lost"))checkReceipt(job,outcome,true,variant.equals("report"),!variant.equals("lost"));
    eq(job.send(ssid,pass,()->{}),"not-sent");eq(l.connects,2);
   }
@@ -58,8 +65,8 @@ public class ApProvisionTest {
   String text=job.receipt(outcome);
   eq(text.contains(ack?"Wi-Fi details acknowledged.":"No matching credential reply."),true);
   eq(text.contains(report?"Device reported a home Wi-Fi address.":"No valid home Wi-Fi report received."),true);
-  eq(job.mayHandoff(outcome),home);eq(text.contains("Lab")||text.contains("fixture"),false);
-  if(!report&&outcome.equals("finish-not-sent")){eq(text.contains("blinking blue"),true);eq(text.contains("2.4 GHz"),true);}
+  eq(job.mayHandoff(outcome),home);eq(text.contains("Lab")||text.contains("fixture8"),false);
+  if(!report&&outcome.equals("finish-not-sent")){eq(text.contains("blue waterfall animation"),true);eq(text.contains("2.4 GHz"),true);}
  }
  static final byte[] REPORT={112,8,76,0,2,17,34,51,68,85,10,0,1,2,13,10};
  // Peer accepts the FIN connection only after the credential connection is released.
@@ -67,9 +74,9 @@ public class ApProvisionTest {
  static void reportWithoutFirstAck()throws Exception {
   try(Link l=new Link()){
    ApProvision job=new ApProvision(l,150,900,2000);
-   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture",()->{}));new Thread(send).start();
+   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture8",()->{}));new Thread(send).start();
    try(Socket s=l.peer.accept()){
-    read(s,20);
+    read(s,21);
     try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){
      cb.getOutputStream().write(REPORT);cb.setSoTimeout(900);
      eq(cb.getInputStream().read(),-1); // callback is receive-only
@@ -84,8 +91,8 @@ public class ApProvisionTest {
  static void slowReport()throws Exception {
   try(Link l=new Link()){
    CountDownLatch prompted=new CountDownLatch(1);ApProvision job=new ApProvision(l,200,1900,1000);
-   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture",prompted::countDown));new Thread(send).start();
-   try(Socket s=l.peer.accept()){read(s,20);s.getOutputStream().write(ACK);}
+   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture8",prompted::countDown));new Thread(send).start();
+   try(Socket s=l.peer.accept()){read(s,21);s.getOutputStream().write(ACK);}
    try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){
     cb.getOutputStream().write(REPORT,0,5);
     eq(prompted.await(1,TimeUnit.SECONDS),true);Thread.sleep(450);
@@ -98,10 +105,10 @@ public class ApProvisionTest {
  static void productionDelay()throws Exception {
   try(Link l=new Link()){
    ApProvision job=new ApProvision(l);CountDownLatch prompt=new CountDownLatch(1);
-   FutureTask<String> send=new FutureTask<>(()->job.send("Café","  xß ",prompt::countDown));new Thread(send).start();
+   FutureTask<String> send=new FutureTask<>(()->job.send("Café","  xxxß ",prompt::countDown));new Thread(send).start();
    try(Socket s=l.peer.accept()){
     // Delimiters, UTF-8 byte lengths, significant spaces, network-order IP, no extra NUL before CRLF.
-    byte[] wire={112,7,67,97,102,-61,-87,0,32,32,120,-61,-97,32,0,-64,-88,1,77,13,10};
+    byte[] wire={112,7,67,97,102,-61,-87,0,32,32,120,120,120,-61,-97,32,0,-64,-88,1,77,13,10};
     eq(Arrays.equals(read(s,wire.length),wire),true);
     Thread.sleep(4200);s.getOutputStream().write(ACK);s.setSoTimeout(1500);eq(s.getInputStream().read(),-1);
    }
@@ -116,7 +123,7 @@ public class ApProvisionTest {
   CountDownLatch gate=new CountDownLatch(1),release=new CountDownLatch(1);
   try(Link l=new Link(){@Override public void verify()throws IOException {super.verify();if(checks==2){gate.countDown();try{if(!release.await(2,TimeUnit.SECONDS))throw new IOException();}catch(InterruptedException e){throw new IOException();}}}}){
    ApProvision job=new ApProvision(l,100,300,200);
-   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture",()->{}));new Thread(send).start();
+   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture8",()->{}));new Thread(send).start();
    try(Socket s=l.peer.accept()){
     eq(gate.await(1,TimeUnit.SECONDS),true);
     try(Socket cb=new Socket(LOOP,l.callback.getLocalPort())){cb.getOutputStream().write(REPORT);release.countDown();
@@ -129,7 +136,7 @@ public class ApProvisionTest {
   CountDownLatch verifying=new CountDownLatch(1),release=new CountDownLatch(1);
   try(Link l=new Link(){@Override public void verify()throws IOException {super.verify();if(checks==2){verifying.countDown();try{release.await(2,TimeUnit.SECONDS);}catch(InterruptedException e){throw new IOException();}}}}){
    ApProvision job=new ApProvision(l,100,200,200);
-   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture",()->{}));new Thread(send).start();
+   FutureTask<String> send=new FutureTask<>(()->job.send("Lab","fixture8",()->{}));new Thread(send).start();
    try(Socket s=l.peer.accept()){
     eq(verifying.await(1,TimeUnit.SECONDS),true);FutureTask<Boolean> cancel=new FutureTask<>(()->{job.cancel();return true;});new Thread(cancel).start();
     try{eq(cancel.get(300,TimeUnit.MILLISECONDS),true);}finally{release.countDown();}

@@ -33,11 +33,22 @@ final class DiscoveryScan {
     abstract static class Callback implements Closeable {
         final InetAddress sender;
         Callback(InetAddress sender) { this.sender = sender; }
+        boolean datagram(){return false;}
         // -1 end of datagram / TCP EOF; 0 poll timeout; positive bytes appended at offset.
         abstract int read(byte[] buffer,int offset,int timeout) throws IOException;
     }
+    interface Observer {void validated(boolean datagram,byte[] bytes,int count);}
     abstract static class Transport implements Closeable {
+        Observer observer;
         abstract void prepare() throws IOException;
+        void summary(int sends,int callbacks,int rejected,boolean capped) {}
+        void pause(int ms) throws IOException {
+            try { Thread.sleep(ms); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Discovery interrupted.");
+            }
+        }
         abstract void verify() throws IOException;
         abstract boolean direct(InetAddress addr);
         abstract void broadcast(byte[] packet) throws IOException;
@@ -53,19 +64,48 @@ final class DiscoveryScan {
         return run(owner,local,prefix,cancel,clock,deadline,new java.util.HashMap<>());
     }
     static List<String> run(Transport owner,InetAddress local,int prefix,BooleanSupplier cancel,LongSupplier clock,long deadline,java.util.Map<String,String[]> details) throws IOException {
+        return run(owner,local,prefix,cancel,clock,deadline,details,false);
+    }
+    static List<String> run(Transport owner,InetAddress local,int prefix,BooleanSupplier cancel,LongSupplier clock,
+                            long deadline,java.util.Map<String,String[]> details,boolean requireComplete) throws IOException {
         java.util.Set<String> conflicts = new java.util.HashSet<>();
         Set<InetAddress> hits = new LinkedHashSet<>();
+        int sends=0,count=0,accepted=0;
         try (Transport io = owner) {
             checkCancelled(cancel);
+            // Only AP home return uses a complete scan. Settle before binding,
+            // with the same pinned network and the original five-second deadline.
+            if (requireComplete) {
+                long ready=clock.getAsLong()+600;
+                if (ready>=deadline) throw new IOException("Discovery setup timed out.");
+                io.verify();
+                int slice;
+                while ((slice=waitMs(ready,clock))>0) {
+                    io.pause(slice);
+                    checkCancelled(cancel);
+                }
+            }
             io.prepare();
             io.verify();
             checkCancelled(cancel);
             if (waitMs(deadline,clock)==0) throw new IOException("Discovery setup timed out.");
             io.broadcast(request(local));
+            sends=1;
+            long nextSend=clock.getAsLong()+1400;
             byte[] buffer = new byte[MAX_FRAME+1]; // detect oversized UDP datagrams and TCP streams
-            int count = 0, wait;
+            int wait;
             while (count < MAX_CALLBACKS && hits.size() < MAX_RESULTS && (wait=waitMs(deadline,clock))>0) {
                 checkCancelled(cancel);
+                // Repeat only the read-only request, never reset the collection,
+                // conflict history, callback cap or deadline between sends.
+                if (requireComplete && sends<3 && clock.getAsLong()>=nextSend) {
+                    io.verify();
+                    checkCancelled(cancel);
+                    if (clock.getAsLong()>=deadline) break;
+                    io.broadcast(request(local));
+                    sends++;
+                    nextSend=clock.getAsLong()+1400;
+                }
                 try (Callback cb = io.next(wait)) {
                     if (cb == null) continue;
                     count++;
@@ -85,7 +125,11 @@ final class DiscoveryScan {
                                 if(mac.isEmpty() || conflicts.contains(ip))break;
                                 String[] prior=details.get(ip);
                                 if(prior!=null && !prior[1].equals(mac)){details.remove(ip);hits.remove(cb.sender);conflicts.add(ip);break;}
-                                hits.add(cb.sender);details.put(ip,new String[]{new String(buffer,2,n-15,StandardCharsets.UTF_8),mac});
+                                if(!requireComplete && io.observer!=null)io.observer.validated(cb.datagram(),buffer,n);
+                                accepted++;
+                                // Count only the first validated callback in this scan, not its UDP duplicates.
+                                if(hits.add(cb.sender))TittleStatus.noteIdentityReply(cb.sender);
+                                details.put(ip,new String[]{new String(buffer,2,n-15,StandardCharsets.UTF_8),mac});
                             }
                             break;
                         }
@@ -95,15 +139,19 @@ final class DiscoveryScan {
             }
             checkCancelled(cancel);
             io.verify();
+            // A truncated scan can populate an ordinary list, but cannot establish uniqueness.
+            if(requireComplete && (count>=MAX_CALLBACKS || hits.size()>=MAX_RESULTS))throw new IOException("Incomplete discovery.");
             List<String> result = new ArrayList<>();
             for (InetAddress hit : hits) if (io.direct(hit)) result.add(hit.getHostAddress());
             checkCancelled(cancel);
             return result;
+        } finally {
+            if(requireComplete)owner.summary(sends,count,count-accepted,count>=MAX_CALLBACKS || hits.size()>=MAX_RESULTS);
         }
     }
     interface StatusReader {byte[] status(Inet4Address ip,int budgetMs)throws IOException;}
     static List<String> inventory(Transport io,InetAddress local,int prefix,BooleanSupplier cancel,LongSupplier clock,long deadline,
-                                  java.util.Map<String,String[]> details,java.util.Map<String,String> versions,StatusReader reader)throws IOException {
+                                  java.util.Map<String,String[]> details,java.util.Map<String,TittleStatus.Reply> versions,StatusReader reader)throws IOException {
         List<String> peers=run(io,local,prefix,cancel,clock,deadline,details);
         // Broadcast listeners are closed. Only probe the verified, deduplicated hits
         // on the original link; a silent peer must not hide its inventory row.
@@ -111,14 +159,23 @@ final class DiscoveryScan {
         for(String peer:peers){
             checkCancelled(cancel);io.verify();
             Inet4Address ip=TittleStatus.privateIP(peer);
+            long left=end-clock.getAsLong();
+            if(left<=0)break;
+            try{TittleStatus.awaitStatus(ip,System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(left));}
+            catch(java.net.SocketTimeoutException expired){break;}
+            checkCancelled(cancel);io.verify();
             if(!io.direct(ip))throw new IOException("Wi-Fi route changed during discovery.");
             long now=clock.getAsLong();int budget=(int)Math.min(900,end-now);
             if(budget<=0)break;
             TittleStatus.Reply status=null;
-            try{status=TittleStatus.parse(reader.status(ip,budget));}catch(IOException unavailable){/* optional metadata */}
+            byte[] frame=null;
+            try{frame=reader.status(ip,budget);status=TittleStatus.parse(frame);}catch(IOException unavailable){/* optional metadata */}
             checkCancelled(cancel);io.verify();
             if(!io.direct(ip))throw new IOException("Wi-Fi route changed during discovery.");
-            if(status!=null && clock.getAsLong()<now+budget)versions.put(peer,status.firmware);
+            if(status!=null && clock.getAsLong()<now+budget){
+                versions.put(peer,status);
+                if(io.observer!=null)io.observer.validated(false,frame,frame.length);
+            }
         }
         checkCancelled(cancel);return peers;
     }
@@ -127,14 +184,24 @@ final class DiscoveryScan {
         return new byte[]{0x70,4,ip[0],ip[1],ip[2],ip[3],13,10};
     }
     static String mac(byte[] frame,int n,InetAddress sender){
-        if(!valid(frame,n,sender) || (frame[n-12]&1)!=0)return "";
+        return mac(frame,n,sender,4);
+    }
+    // A solicited identity reply is never acceptable as a discovery report, or vice versa.
+    static String requestedMac(byte[] frame,Inet4Address sender){
+        return mac(frame,frame.length,sender,3);
+    }
+    private static String mac(byte[] frame,int n,InetAddress sender,int opcode){
+        if(!valid(frame,n,sender,opcode) || (frame[n-12]&1)!=0)return "";
         StringBuilder out=new StringBuilder();int nonzero=0;
         for(int i=n-12;i<n-6;i++){int b=frame[i]&255;nonzero|=b;if(out.length()>0)out.append(':');out.append(String.format(java.util.Locale.ROOT,"%02x",b));}
         return nonzero==0?"":out.toString();
     }
     static boolean valid(byte[] frame,int n,InetAddress sender) {
+        return valid(frame,n,sender,4);
+    }
+    private static boolean valid(byte[] frame,int n,InetAddress sender,int opcode) {
         if (!(sender instanceof Inet4Address) || n < 16 || n > MAX_FRAME || n > frame.length
-                || frame[0] != 0x70 || frame[1] != 4 || frame[n-2] != 13 || frame[n-1] != 10) return false;
+                || frame[0] != 0x70 || frame[1] != opcode || frame[n-2] != 13 || frame[n-1] != 10) return false;
         // Header, nonempty UTF-8 name, NUL, six MAC bytes, four IPv4 bytes, CRLF.
         int zero = n - 13;
         if (frame[zero] != 0) return false;

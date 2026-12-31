@@ -26,25 +26,64 @@ public final class WifiDiscoveryTest {
         }
         check(!DiscoveryScan.valid(INFO,INFO.length-1,peer),"truncated");
         check(!DiscoveryScan.valid(Arrays.copyOf(INFO,INFO.length+1),INFO.length+1,peer),"surplus bytes");
+        for(boolean distinct:new boolean[]{true,false}){
+            Fake limited=new Fake();limited.flood=true;limited.distinct=distinct;
+            refused(()->DiscoveryScan.run(limited,limited.local,24,()->false,()->limited.now,5000,
+                new java.util.HashMap<>(),true));
+            check(limited.closed==1,"truncated strict scan closes transport");
+        }
+        recoveryTiming();
         exerciseScan();
         inventory();
+        Fake late=new Fake();long started=System.nanoTime();int[] probes={0};
+        java.util.Map<String,TittleStatus.Reply> replies=new java.util.HashMap<>();
+        DiscoveryScan.inventory(late,late.local,24,()->false,()->late.now,5000,
+            new java.util.HashMap<>(),replies,(ip,budget)->{
+                probes[0]++;check(System.nanoTime()-started>=250_000_000L,"status sent too soon after discovery");
+                return hex("60020a0004025370696e2d520000000000000000000000000000000d0a");
+            });
+        check(Integer.valueOf(42).equals(replies.get("10.88.0.97").storageUsedTenthsMiB),"status usage retained for scan peer");
+        check(probes[0]==1,"one firmware read per discovered device");
         System.out.println("PASS: discovery wire fixtures, callbacks, cancellation, route loss, caps and cleanup (no sockets)");
+    }
+    static void recoveryTiming() throws Exception {
+        Fake late=new Fake();late.lateOnly=true;
+        java.util.List<String> found=DiscoveryScan.run(late,late.local,24,()->false,()->late.now,5000,
+            new java.util.HashMap<>(),true);
+        check(late.first>=600 && late.sent==3 && found.equals(Arrays.asList("10.88.0.97")),"recovery missed a late peer");
+        check(late.calls==5 && late.rejects==3 && late.sends==3,"count rejected replies separately from repeated valid callbacks");
+        check(late.now==5000 && late.opens==1 && late.closed==1,"one scan, original deadline");
+        Fake lost=new Fake();lost.silent=true;
+        refused(()->DiscoveryScan.run(lost,lost.local,24,()->lost.now>=1700,()->lost.now,5000,
+            new java.util.HashMap<>(),true));
+        check(lost.sent==1 && lost.closed==1,"cancel before second send");
+        Fake shortVisit=new Fake();
+        refused(()->DiscoveryScan.run(shortVisit,shortVisit.local,24,()->false,()->shortVisit.now,550,
+            new java.util.HashMap<>(),true));
+        check(shortVisit.sent==0 && shortVisit.closed==1,"no send with insufficient time");
+        Fake regular=new Fake();regular.silent=true;regular.scan(()->false);
+        check(regular.sent==1 && regular.first==0,"ordinary Discover unchanged");
     }
     static final class Fake extends DiscoveryScan.Transport {
         long now;
         int sent, arrived, closed, callbackClosed;
+        boolean lateOnly;
         boolean broken, routed=true, stall, flood, distinct, silent, failOpen, failSend, failPoll, failRead;
         final InetAddress local = TittleStatus.privateIP("10.88.0.50");
         Fake() throws Exception {}
+        int calls, rejects, sends;
+        void summary(int sent,int count,int rejected,boolean capped){calls=count;rejects=rejected;sends=sent;}
+        long first=-1;
+        void pause(int ms){now+=ms;}
         int opens; Runnable opening=()->{};
         void prepare() throws java.io.IOException { opens++; opening.run(); if (failOpen) throw new java.io.IOException("port busy"); }
         boolean direct(InetAddress ip) { return routed; }
         void verify() throws java.io.IOException { if (broken) throw new java.io.IOException("lost Wi-Fi"); }
-        void broadcast(byte[] packet) throws java.io.IOException { check(Arrays.equals(packet,hex("70040a5800320d0a")),"sole outbound packet"); sent++; if (failSend) throw new java.io.IOException("send failed"); }
+        void broadcast(byte[] packet) throws java.io.IOException { check(Arrays.equals(packet,hex("70040a5800320d0a")),"sole outbound packet"); if(sent++==0)first=now; if (failSend) throw new java.io.IOException("send failed"); }
         DiscoveryScan.Callback next(int wait) throws java.io.IOException {
             check(wait>0 && wait<=100,"bounded polling"); now+=wait;
             if (failPoll) throw new java.io.IOException("listener failure");
-            if (silent || (!flood && arrived==5)) return null;
+            if ((lateOnly && sent<3) || silent || (!flood && arrived==5)) return null;
             final int i=arrived++;
             byte[] bytes = INFO.clone();
             InetAddress sender=TittleStatus.privateIP("10.88.0.97");
@@ -79,7 +118,7 @@ public final class WifiDiscoveryTest {
     static void inventory() throws Exception {
         for(int n=0;n<6;n++){
             final int scenario=n;Fake io=new Fake();if(n==4){io.flood=true;io.distinct=true;}
-            java.util.Map<String,String[]> details=new java.util.HashMap<>();java.util.Map<String,String> versions=new java.util.HashMap<>();
+            java.util.Map<String,String[]> details=new java.util.HashMap<>();java.util.Map<String,TittleStatus.Reply> versions=new java.util.HashMap<>();
             final int[] reads={0};final boolean[] cancelled={false};
             DiscoveryScan.StatusReader read=(ip,budget)->{
                 check(io.closed==1 && details.containsKey(ip.getHostAddress()),"only deduplicated validated peers after broadcast");
@@ -95,7 +134,11 @@ public final class WifiDiscoveryTest {
                 java.util.List<String> ips=DiscoveryScan.inventory(io,io.local,24,()->cancelled[0],()->io.now,5000,details,versions,read);
                 check(!ips.isEmpty() && n!=3 && n!=5,"no cancelled or changed-network results");
             }catch(java.io.IOException e){if(n!=3 && n!=5)throw e;}
-            if(n==0)check("8.9".equals(versions.get("10.88.0.97")),"scan must return actual firmware without selecting");
+            if(n==0){
+                TittleStatus.Reply status=versions.get("10.88.0.97");
+                check(status!=null && "8.9".equals(status.firmware),"scan must return actual firmware without selecting");
+                check(status.storageUsedTenthsMiB==null,"no assumed capacity for unknown firmware");
+            }
             else check(versions.isEmpty(),"never invent firmware or use a late read");
             check(n==4?(reads[0]>0 && reads[0]<DiscoveryScan.MAX_RESULTS && io.now<=7600):reads[0]==1,"bounded deduplicated status attempts");
         }

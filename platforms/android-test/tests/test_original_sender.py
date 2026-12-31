@@ -22,12 +22,12 @@ class OriginalSender(unittest.TestCase):
         cls.sdk = Path(os.getenv('ANDROID_HOME') or os.getenv('ANDROID_SDK_ROOT') or Path.home()/'AppData/Local/Android/Sdk')/'platforms/android-35/android.jar'
         cls.layout = Path(os.getenv('WEATHER_LAYOUTLIB') or Path.home()/'AppData/Local/Programs/Android Studio/plugins/design-tools/lib/layoutlib.jar')
 
-    def fixture(self, name, sources, *args):
+    def fixture(self, name, sources, *args, helpers=()):
         for src in sources:
             self.assertTrue((SRC/(src+'.java')).is_file(), 'Missing production '+src)
         classes = self.base/name
         classes.mkdir()
-        subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', str(self.sdk), '-sourcepath', os.pathsep.join((str(SRC.parents[2]), str(HERE/'tests'))), '-d', str(classes), *(SRC/(src+'.java') for src in sources), HERE/'tests'/(name+'.java')], check=True)
+        subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', str(self.sdk), '-sourcepath', os.pathsep.join((str(SRC.parents[2]), str(HERE/'tests'))), '-d', str(classes), *(SRC/(src+'.java') for src in sources), HERE/'tests'/(name+'.java'), *(HERE/'tests'/(helper+'.java') for helper in helpers)], check=True)
         subprocess.run(['java', '-ea', '-cp', os.pathsep.join((str(classes), str(self.layout))), 'local.lumatess.preview.'+name, self.base, ROOT/'app/resources/originals', *args], check=True)
 
     def test_catalog(self):
@@ -39,10 +39,26 @@ class OriginalSender(unittest.TestCase):
     def test_identity(self):
         self.fixture('OriginalIdentityTest', ['OriginalIdentity'])
 
+    def test_restricted(self):
+        self.assertTrue('OriginalIdentity.playback(' in (SRC/'LocalStudio.java').read_text(encoding='utf8'),
+                        'New still relies on passive-only identity on restricted Android')
+        self.fixture('OriginalRestrictedTest', ['OriginalIdentity','OriginalPlayer','ModeSocket'], helpers=('OriginalPlayerTest',))
+
     def test_bridge(self):
         source=(SRC/'LocalStudio.java').read_text(encoding='utf-8')
         self.assertIn('OriginalPlayer.play(', source)
+        # Probe evidence stays native: do not use the display field or overwrite inventory.
+        self.assertIn('selectedMac=inventoryMac;originalProbeMac=modeMac;', source)
+        self.assertIn('OriginalIdentity.selectionMac(prior,selectedMac,originalProbeMac),request.expectedMac,', source)
+        play=source.split('if(op.equals("studio/device/play") && b.has("originalSlug")){',1)[1].split('return receipt.originalSuccess',1)[0]
+        self.assertIn('final Inet4Address source=modeSource;',play)
+        self.assertIn('final String iface=modeInterface;',play)
+        self.assertNotIn('storageMacAddress',play)
+        # A recreated WebView cannot start another device transfer while the old one closes.
+        self.assertIn('static final AtomicBoolean busy=', source)
         self.assertIn('cancelOriginal(int id)', source)
+        self.assertIn('result=receipt.originalFailure(e)', source)
+        self.assertIn('return receipt.originalSuccess(request.slug,result);', source)
         classes=self.base/'bridge'; classes.mkdir()
         subprocess.run(['javac','--release','8','-Xlint:-options','-encoding','UTF-8','-implicit:none','-cp',str(self.sdk),'-sourcepath',str(SRC.parents[2]),'-d',str(classes),SRC/'LocalStudio.java'],check=True)
 

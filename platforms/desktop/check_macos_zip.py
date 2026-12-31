@@ -15,9 +15,13 @@ EXPECTED_NATIVE = {
     'Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt',
 }
 
+PACKAGE = Path(__file__).resolve().parents[2]/'package.json'
+
 def check(archive):
  with zipfile.ZipFile(archive) as z:
-    version=json.loads((Path(__file__).resolve().parents[2]/'package.json').read_text())['version'];bundle=f'Lumatess-{version}.app';assert archive.name==f'Lumatess-{version}-macOS-universal.zip'
+    version=json.loads(PACKAGE.read_text())['version'];bundle=f'Lumatess-{version}.app';assert archive.name==f'Lumatess-{version}-macOS-universal.zip'
+    from runpy import run_path
+    run_path(str(Path(__file__).resolve().parents[2]/'tools/distribution_policy.py'))['check_archive'](z, version)
     names=set(z.namelist());assert len(names)==len(z.infolist());assert {n.split('/')[0] for n in names}=={'README.txt',bundle};assert z.testzip() is None
     native=set();pages=links=0;root=bundle+'/Contents/';info=plistlib.loads(z.read(root+'Info.plist'));assert info['CFBundleExecutable']=='Lumatess'
     for i in z.infolist():

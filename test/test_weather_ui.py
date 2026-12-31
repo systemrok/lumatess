@@ -14,11 +14,13 @@ class Weather(unittest.TestCase):
    perth=json.loads(subprocess.check_output(['node','--input-type=module','-e',script],cwd=PUBLIC.parents[1]))['rows']
    self.assertEqual([r[1] for r in perth[:5]],['Perth']*5)
    agua=json.loads(subprocess.check_output(['node','--input-type=module','-e',script.replace('q=perth','q=agua%20fria%20nm')],cwd=PUBLIC.parents[1]))['rows']
+   lakewood=json.loads(subprocess.check_output(['node','--input-type=module','-e',script.replace('q=perth','q=lakewood%20park')],cwd=PUBLIC.parents[1]))['rows']
    def intercept(route):
     req=route.request; u=urlsplit(req.url); key=u.path.removeprefix('/lumatess/'); params=parse_qs(u.query)
     if key=='api/off':posts.append((key,req.post_data_json));return route.fulfill(json={'ok':True,'responseHex':'00 00 10 00 0d 0a'})
     if req.method=='POST':
      posts.append((key, req.post_data_json)); return route.fulfill(json={'ok':True,'weatherAckVerified':True,'cityId':req.post_data_json['cityId'],'unit':req.post_data_json['unit'],'observation':{'city_id':req.post_data_json['cityId'],'city_name':'Fixture','weather_icon':2,'temp':122,'humidity':41,'weather_description':'clear sky','updated_at':1796539999}})
+    if key=='api/studio/weather/cities' and params.get('q')==['lakewood park']:return route.fulfill(json={'total':len(lakewood),'rows':lakewood})
     if key=='api/studio/weather/cities' and params.get('q')==['agua fria nm']:return route.fulfill(json={'total':len(agua),'rows':agua})
     if key=='api/studio/weather/cities' and params.get('q')==['perth']:return route.fulfill(json={'total':len(perth),'rows':perth})
     if key=='api/studio/weather/cities':return route.fulfill(json={'total':1,'rows':[[5809844,'Seattle','WA','US',47.6062,-122.3321]] if params.get('q')==['Seattle'] else [[2950159,'Berlin','BE','DE',52.5,13.4]]})
@@ -53,10 +55,28 @@ class Weather(unittest.TestCase):
     self.assertEqual(results.nth(idx).inner_text().splitlines(),['Perth',region_country])
    for width in [320,390,1280]:
     page.set_viewport_size({'width':width,'height':760});self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'));self.assertTrue(results.nth(2).evaluate('b=>b.getBoundingClientRect().bottom<=b.closest("ul").getBoundingClientRect().bottom'))
-   page.get_by_role('button',name='Perth Scotland, United Kingdom',exact=True).tap();expect(location).to_have_text('Perth, GB');self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('lumatess.weather.v1')).city[0]"),2640358);self.assertEqual(posts,[])
+   page.get_by_role('button',name='Perth Scotland, United Kingdom',exact=True).tap();expect(location).to_have_text('Perth, Scotland, GB');self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('lumatess.weather.v1')).city[0]"),2640358);self.assertEqual(posts,[])
+   for city_id,qualifier in [(4161510,'Florida'),(4161511,'FL')]:
+    q.fill('lakewood park');expect(results).to_have_count(2)
+    page.get_by_role('button',name=f'Lakewood Park {qualifier}, United States',exact=True).click()
+    selected=f'Lakewood Park, {qualifier}, US'
+    expect(location).to_have_text(selected)
+    with page.expect_request(f'**/weather/current?id={city_id}'):page.reload()
+    expect(location).to_have_text(selected)
+    self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('lumatess.weather.v1')).city[0]"),city_id)
+    self.assertEqual(posts,[])
    q.fill('agua fria nm');expect(results).to_have_count(2)
    for idx,id_ in enumerate([5454355,5454357]):
     self.assertEqual(results.nth(idx).inner_text().splitlines(),['Agua Fria',f'New Mexico, United States · #{id_}'])
+   results.nth(1).click();expect(location).to_have_text('Agua Fria, New Mexico, US · #5454357')
+   with page.expect_request('**/weather/current?id=5454357'):page.reload()
+   expect(location).to_have_text('Agua Fria, New Mexico, US · #5454357');self.assertEqual(posts,[])
+   # A pre-qualifier preference has only the original four city fields and no ambiguity flag.
+   legacy={'city':[4161510,'Lakewood Park','FL','US'],'unit':'C'}
+   page.evaluate("pref=>localStorage.setItem('lumatess.weather.v1',JSON.stringify(pref))",legacy)
+   with page.expect_request('**/weather/current?id=4161510'):page.reload()
+   expect(location).to_have_text('Lakewood Park, FL, US');expect(celsius).to_be_checked()
+   self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('lumatess.weather.v1'))"),legacy);self.assertEqual(posts,[])
    change();expect(page.get_by_role('img',name='Weather preview unavailable')).to_be_visible();expect(page.get_by_role('button',name='Use Weather mode')).to_be_disabled();self.assertEqual(posts,[])
    for width in [320,390,680,800,1000,1280]:
     page.set_viewport_size({'width':width,'height':760});self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
@@ -80,7 +100,7 @@ class Weather(unittest.TestCase):
    page.evaluate('async()=>{lateWeather();await new Promise(requestAnimationFrame)}');expect(location).to_have_text('Seattle, WA, US');expect(page.locator('#weather-pattern')).to_be_empty();expect(temp).to_be_empty();expect(page.get_by_role('button',name='Use Weather mode')).to_be_disabled();self.assertEqual(posts,[])
    page.reload();expect(location).to_have_text('Seattle, WA, US');expect(celsius).to_be_checked();fahrenheit.check();defaults()
    # Mount with a verified fixture target; use the real handler and controls.
-   page.evaluate("""async()=>{let root=document.querySelector('#control');let {mountControl}=await import('./studio-control.js');let c=mountControl(root,{getDevice:()=>({ip:'192.168.1.21',ipAddress:'192.168.1.21',port:9999,modeSelection:'selection-token'}),headerStatus:(s,msg)=>{document.querySelector('#power-status').textContent=msg||''}});window.testControl=c;await c.show();c.selectMode('weather')}""");defaults();change();page.evaluate("async()=>{await testControl.show();testControl.refreshDevice();testControl.selectMode('weather')}");expect(celsius).to_be_checked();expect(location).to_have_text('Berlin, BE, DE');self.assertEqual(posts,[]);page.get_by_role('button',name='Use Weather mode').click();expect(page.locator('#power-status')).to_contain_text('acknowledged');self.assertEqual(len(posts),1);self.assertEqual(posts[0][1]['unit'],'C');self.assertEqual(posts[0][1]['cityId'],2950159);expect(page.locator('#weather-pattern')).to_have_text('Animation: Moon');expect(temp).to_have_text('22 °C')
+   page.evaluate("""async()=>{let root=document.querySelector('#control');let {mountControl}=await import('./studio-control.js');window.weatherTarget={ip:'192.168.1.21',ipAddress:'192.168.1.21',port:9999,macAddress:'02:00:00:00:00:01',verifiedMac:'02:00:00:00:00:01',modeSelection:'selection-token'};let c=mountControl(root,{getDevice:()=>weatherTarget,headerStatus:(s,msg)=>{document.querySelector('#power-status').textContent=msg||''}});window.testControl=c;await c.show();c.selectMode('weather')}""");expect(location).to_have_text('No city selected');change();page.evaluate("async()=>{await testControl.show();testControl.refreshDevice();testControl.selectMode('weather')}");expect(celsius).to_be_checked();expect(location).to_have_text('Berlin, BE, DE');self.assertEqual(posts,[]);page.get_by_role('button',name='Use Weather mode').click();expect(page.locator('#power-status')).to_contain_text('acknowledged');self.assertEqual(len(posts),1);self.assertEqual(posts[0][1]['unit'],'C');self.assertEqual(posts[0][1]['cityId'],2950159);expect(page.locator('#weather-pattern')).to_have_text('Animation: Moon');expect(temp).to_have_text('22 °C')
    page.evaluate("testControl.selectMode('lamp');testControl.selectMode('weather')");berlin();q.fill('Seattle');page.locator('#weather-matches button').filter(has_text='Seattle').click();fahrenheit.check();defaults();page.get_by_role('button',name='Use Weather mode').click();expect(temp).to_have_text('71.6 °F');self.assertEqual([(key,body['cityId'],body['unit']) for key,body in posts],[('api/studio/weather/start',2950159,'C'),('api/studio/weather/start',5809844,'F')]);
    # Change the preview only: On must restore the acknowledged Seattle/F payload, not Berlin/C.
    change();page.evaluate('testControl.hide()');page.locator('#header-brightness').fill('17')
@@ -88,5 +108,32 @@ class Weather(unittest.TestCase):
    self.assertEqual(posts[-1],(posts[1][0],dict(posts[1][1],brightness=17)))
    page.locator('#device-power').click();expect(page.locator('#selection-mode')).to_have_text('Acknowledged: Off')
    page.locator('#device-resume').click();expect(page.locator('#selection-mode')).to_have_text('Acknowledged: Weather')
-   self.assertEqual(posts[-2:],[('api/off',{'ip':'192.168.1.21'}),posts[-3]]);b.close()
+   self.assertEqual(posts[-2:],[('api/off',{'ip':'192.168.1.21'}),posts[-3]])
+   # Same device, new address and proof. No current-conditions/readback query on On.
+   before=len(posts);page.evaluate("Object.assign(weatherTarget,{ip:'192.168.1.22',ipAddress:'192.168.1.22',modeSelection:'new-token'});testControl.refreshDevice()")
+   calls=[];page.on('request',lambda req:calls.append((req.method,urlsplit(req.url).path)))
+   page.locator('#device-resume').click();expect(page.locator('#selection-mode')).to_have_text('Acknowledged: Weather')
+   self.assertEqual(posts[before:],[('api/studio/weather/start',dict(ip='192.168.1.22',selection='new-token',unit='F',cityId=5809844,brightness=17))]);self.assertEqual(calls,[('POST','/lumatess/api/studio/weather/start')]);
+   # Keep the user's F preference, but suppress it on Celsius-only firmware.
+   page.evaluate("async()=>{await testControl.show();testControl.selectMode('weather')}");fahrenheit.check()
+   notice=page.get_by_text('Celsius. Update to firmware 2.10 or later to unlock Fahrenheit',exact=True)
+   before=len(posts)
+   for version,old in [('2.5',True),('2.9',True),('2.10',False),('2.11',False),('2.5',True)]:
+    page.evaluate("v=>{weatherTarget.firmwareVersionLabel=v;testControl.refreshDevice()}",version)
+    if old:
+     expect(notice).to_be_visible();expect(fahrenheit).to_be_hidden();expect(celsius).to_be_hidden();expect(temp).to_have_text('-3 °C')
+    else:
+     expect(notice).to_be_hidden();expect(fahrenheit).to_be_visible();expect(fahrenheit).to_be_checked();expect(temp).to_have_text('26.6 °F')
+   self.assertEqual(len(posts),before);page.locator('#weather-apply').click();expect(temp).to_have_text('22 °C')
+   expect(page.locator('#power-status')).to_contain_text('acknowledged Weather for Berlin (°C)')
+   self.assertEqual([body['unit'] for _,body in posts[before:]],['C'])
+   # Even on 2.5, the browser needs a verified receipt for this city and effective unit.
+   for override in [{'weatherAckVerified':False},{'cityId':5809844},{'unit':'F'}]:
+    def mismatch(route):
+     body=route.request.post_data_json;posts.append(('api/studio/weather/start',body))
+     route.fulfill(json=dict({'ok':True,'weatherAckVerified':True,'cityId':body['cityId'],'unit':body['unit']},**override))
+    page.route('**/api/studio/weather/start',mismatch);n=len(posts);page.locator('#weather-apply').click()
+    expect(page.locator('#power-status')).to_contain_text('No matching Weather acknowledgement.');self.assertEqual(len(posts),n+1)
+    page.unroute('**/api/studio/weather/start',mismatch)
+   b.close()
 if __name__=='__main__':unittest.main()

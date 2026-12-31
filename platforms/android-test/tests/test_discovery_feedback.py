@@ -116,7 +116,10 @@ class DiscoveryFeedback(unittest.TestCase):
         expect(self.header).to_have_text('Checking Desk…', timeout=1000)
         expect(self.power).to_be_disabled()
         self.reply('probe', {'device':A, 'controlSelection':'fixture-selection'})
-        expect(self.header).to_have_text('Desk connected.')
+        # Identity confirmed the target; neither the scan nor this probe reported a mode.
+        expect(self.header).to_have_text('Desk connected · mode check unavailable.')
+        expect(self.page.locator('#selection-mode')).to_have_text('Mode not reported')
+        expect(self.menu).to_have_value(A['ipAddress'])
         expect(self.power).to_be_enabled()
         self.assertEqual(self.page.evaluate('calls'), ['interfaces','scan','probe','scan'])
 

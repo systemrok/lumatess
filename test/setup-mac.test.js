@@ -11,7 +11,7 @@ function bindingFor(records,calls=[]) {
 test('Wi-Fi snapshots expose only validated fields, and names-only reads do not request hints',async()=>{
   const calls=[], binding=bindingFor([station({bssid:radio.toUpperCase(),privateDetail:'not public'})],calls);
   assert.deepEqual(await adapter.readMacWifi({binding}),[{interface:'en7',ssid64:'',bssid:''}]);
-  assert.deepEqual(await adapter.readMacWifi({binding,hints:true}),[{interface:'en7',ssid64:name64,bssid:radio}]);
+  assert.deepEqual(await adapter.readMacWifi({binding,hints:true}),[{interface:'en7',ssid64:name64,bssid:radio,band:'unknown'}]);
   assert.deepEqual(calls,[[false,false],[true,false]]);
 });
 
@@ -22,7 +22,7 @@ test('sender and hints intersect native names with unique local IPv4 rows, never
   const calls=[], binding={...bindingFor([station()],calls),requestAuthorization(){calls.push('unexpected permission request');}},
     list=()=>[ethernet,wifi,vpn];
   assert.deepEqual(await adapter.listMacWifiRows({list,binding}),[wifi]);
-  assert.deepEqual(await adapter.readMacHints({list,binding}),[{interface:'en7',localIp,ssid64:name64,bssid:radio}]);
+  assert.deepEqual(await adapter.readMacHints({list,binding}),[{interface:'en7',localIp,ssid64:name64,bssid:radio,band:'unknown'}]);
   assert.deepEqual(calls,[[false,false],[true,true]]);
   for(const query of [adapter.listMacWifiRows,adapter.readMacHints]) {
     assert.deepEqual(await query({list:()=>[...list(),row('en0',localIp)],binding}),[]);
@@ -33,6 +33,12 @@ test('sender and hints intersect native names with unique local IPv4 rows, never
 });
 
 const hint=async fields=>(await adapter.readMacHints({list:()=>[wifi],binding:bindingFor([station(fields)])}))[0];
+test('CoreWLAN hints preserve only explicit known bands from a stable sample',async()=>{
+  for(const band of ['2.4','5','6'])assert.equal((await hint({band})).band,band);
+  for(const fields of [{band:5},{band:'7'},{band:'unknown'},{otherBand:true},{otherBand:false},
+    {changed:true,band:'2.4'},{band:'2.4',otherBand:true}])assert.equal((await hint(fields)).band,'unknown');
+});
+
 test('invalid, missing or redacted hints do not suppress the other editable field',async()=>{
   for(const ssid64 of [null,'not/base64!',...[Buffer.from([255]),Buffer.alloc(33,65),Buffer.from('n\0x'),Buffer.from('<private>')].map(b=>b.toString('base64'))]) {
     const r=await hint({ssid64});assert.equal(r.ssid64,'');assert.equal(r.bssid,radio);
@@ -44,7 +50,7 @@ test('invalid, missing or redacted hints do not suppress the other editable fiel
 
 test('a changed association reported by native leaves both hints blank',async()=>{
   assert.deepEqual(await hint({ssid64:'',bssid:'',changed:true}),
-    {interface:'en7',localIp,ssid64:'',bssid:'',bssidReason:'association-changed'});
+    {interface:'en7',localIp,band:'unknown',ssid64:'',bssid:'',bssidReason:'association-changed'});
 });
 
 test('only an observed reason explains a blank radio BSSID; a blank alone is not denial',async()=>{
@@ -53,7 +59,7 @@ test('only an observed reason explains a blank radio BSSID; a blank alone is not
     [{},'no-bssid'],[{bssidReadFailed:true},'read-error'],[{bssid:'<redacted>'},'redacted'],
     [{bssid:'02:00:00:00:00:00'},'redacted'],[{bssid:'fixture-malformed'},'invalid-bssid']
   ]) {
-    assert.deepEqual(await hint({bssid:'',...fields}),{interface:'en7',localIp,ssid64:name64,bssid:'',bssidReason:reason});
+    assert.deepEqual(await hint({bssid:'',...fields}),{interface:'en7',localIp,band:'unknown',ssid64:name64,bssid:'',bssidReason:reason});
   }
 });
 

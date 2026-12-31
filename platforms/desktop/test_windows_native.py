@@ -36,7 +36,7 @@ def verify_payload(z, archive, version):
         for field,key in [('original','sha256'),('poster','posterSha256'),('motion','motionSha256')]:
             if row.get(field):assert sha(read('factory-pack/'+row[field]))==row[key];counts[field]+=1
     assert counts=={'original':138,'poster':137,'motion':134},counts
-    originals=json.loads(read('originals/manifest.json'))['animations'];assert len(originals)==7
+    originals=json.loads(read('originals/manifest.json'))['animations'];assert len(originals)==8
     meta.update(version=version,zip=str(archive),sha256=digest(archive),zipBytes=archive.stat().st_size,zipEntries=len(names),identicalWorkingTreePayloadFiles=len(src),readmeMatches=True,crc='PASS',peMachine='AMD64 (both)',factoryAssets=dict(counts))
     assert archive.with_suffix('.zip.sha256').read_bytes()==f"{meta['sha256']}  {archive.name}\n".encode('ascii'), 'checksum must name the ZIP exactly (LF only)'
     return rows,originals
@@ -54,7 +54,7 @@ def check_ap_preflight(p,d,ap):
         expect(d).not_to_contain_text('Tittle-AP');expect(d).not_to_contain_text('purple');expect(d.locator('input')).to_have_count(0)
         d.get_by_role('button',name='Continue',exact=True).click();expect(d).to_contain_text('manually connect to Tittle-AP')
         d.get_by_role('button',name='Continue',exact=True).click();expect(d.get_by_role('status')).to_contain_text('Could not prepare the AP receiver')
-        expect(d.locator('input')).to_have_count(0);assert seen==['private'];d.get_by_role('button',name='Back').click()
+        expect(d.locator('input')).to_have_count(0);assert seen==['private'];d.get_by_role('button',name='Cancel').click()
     finally:p.unroute(early,private)
 
 def check_page(p, rows, originals, out):
@@ -105,8 +105,9 @@ def check_page(p, rows, originals, out):
         assert (a[0:2]==b[0:2] and a[3]<b[2]) if width>680 else (a[1]<b[0] and a[2:]==b[2:]),(width,rs)
         assert p.evaluate('document.documentElement.scrollWidth<=innerWidth');geo[f'settings-{width}']=rs
     meta['panelRectanglesTopBottomLeftRight']=geo;p.set_viewport_size(native);expect(p.get_by_text('No saved devices yet.',exact=True)).to_be_visible()
-    launch=p.get_by_role('button',name='Set up a Tittle',exact=True);launch.click();d=p.get_by_role('dialog');expect(d.get_by_role('heading')).to_have_text('Set up a new Tittle');p.screenshot(path=str(out/'setup-picker.png'))
+    launch=p.get_by_role('button',name='Set up a new Tittle',exact=True);launch.click();d=p.get_by_role('dialog');expect(d.get_by_role('heading')).to_have_text('Set up a new Tittle');p.screenshot(path=str(out/'setup-picker.png'))
     ap='AP setup (requires wifi)';smart='Smart setup (experimental)';check_ap_preflight(p,d,ap)
+    launch.click()
     d.get_by_role('button',name=smart).click();d.get_by_role('button',name='Continue').click()
     ssid=d.get_by_label('Target Wi-Fi name (SSID)');bssid=d.get_by_label('Access point radio BSSID');password=d.get_by_label('Wi-Fi password')
     def check_fields(name,radio):
@@ -130,7 +131,8 @@ def check_page(p, rows, originals, out):
         p.unroute('**/api/setup/smart-networks',one_network)
     def two_networks(route):
         route.fulfill(json={'networks':[{'ssid':'First','bssid':'02:00:00:00:00:01','interface':'Fixture A','localIp':'192.168.3.41','choice':'1'*64},{'ssid':'Second','bssid':'02:00:00:00:00:02','interface':'Fixture B','localIp':'192.168.3.42','choice':'2'*64}]})
-    p.route('**/api/setup/smart-networks',two_networks);launch.click();d.get_by_role('button',name=smart).click();advance=d.get_by_role('button',name='Continue');advance.click();adapter=d.get_by_role('combobox');expect(adapter).to_be_enabled();expect(advance).to_be_disabled();adapter.select_option('2'*64);expect(d.locator('input')).to_have_count(0);advance.click();check_fields('Second','02:00:00:00:00:02');password.fill('fixture-only');d.get_by_role('button',name='Back').click();adapter.select_option('1'*64);advance.click();check_fields('First','02:00:00:00:00:01');d.get_by_role('button',name='Cancel').click();p.unroute('**/api/setup/smart-networks',two_networks)
+    p.route('**/api/setup/smart-networks',two_networks);launch.click();d.get_by_role('button',name=smart).click();advance=d.get_by_role('button',name='Continue');advance.click();adapter=d.get_by_role('combobox');expect(adapter).to_be_enabled();expect(advance).to_be_disabled();adapter.select_option('2'*64);expect(d.locator('input')).to_have_count(0);advance.click();check_fields('Second','02:00:00:00:00:02');password.fill('fixture-only');d.get_by_role('button',name='Cancel').click()
+    launch.click();d.get_by_role('button',name=smart).click();advance.click();adapter.select_option('1'*64);advance.click();check_fields('First','02:00:00:00:00:01');d.get_by_role('button',name='Cancel').click();p.unroute('**/api/setup/smart-networks',two_networks)
     meta['setupWizard']['adapterSwitchVerified']=True
     meta['setupWizard']['prefillCases']=['both','BSSID only','SSID only','neither'];meta['setupWizard']['editableOverrides']=True
     nav.filter(has_text='Lamp').click();expect(p.locator('#panel-lamp')).to_be_visible()

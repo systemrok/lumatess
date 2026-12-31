@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as out:
     proof=SRC/'ApLinkProof.java'
     assert proof.exists(), 'No offline-testable Android link policy'
     assert impl.exists(), 'Android AP transport is missing'
-    subprocess.run([shutil.which('javac'),'--release','8','-Xlint:-options','-encoding','UTF-8','-d',out,str(impl),str(proof),str(SRC/'TittleStatus.java'),str(SRC/'ApNetworkCheck.java'),str(HERE/'ApNetworkCheckTest.java'),str(HERE/'ApProvisionTest.java'),str(HERE/'ApLinkProofTest.java')],check=True)
+    subprocess.run([shutil.which('javac'),'--release','8','-Xlint:-options','-encoding','UTF-8','-d',out,str(impl),str(proof),str(SRC/'SetupLog.java'),str(SRC/'SmartEncoding.java'),str(SRC/'TittleStatus.java'),str(SRC/'ApNetworkCheck.java'),str(HERE/'ApNetworkCheckTest.java'),str(HERE/'ApProvisionTest.java'),str(HERE/'ApLinkProofTest.java')],check=True)
     for name in ('ApLinkProofTest','ApNetworkCheckTest','ApProvisionTest'):
         subprocess.run([shutil.which('java'),'-ea','-cp',out,'local.lumatess.preview.'+name],check=True,timeout=30)
     if "--slow" in sys.argv[1:]:

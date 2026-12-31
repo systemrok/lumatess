@@ -16,7 +16,7 @@ class EarlyAP(fixture['Wizard']):
         held=[]
         self.responses['setup/ap-preflight']=held.append
         self.responses['setup/ap-prepare']={'ready':False}
-        self.open();self.button('Set up a Tittle').click()
+        self.open();self.button('Set up a new Tittle').click()
         self.assertEqual([c[0] for c in self.calls],['setup/capabilities'])
         with self.p.expect_request('**/ap-preflight',timeout=1500):
             self.button(AP).evaluate('(b)=>{b.click();b.click()}')
@@ -40,7 +40,7 @@ class EarlyAP(fixture['Wizard']):
 
     def test_cancel_reopen_does_not_advance_from_stale_success(self):
         held=[];self.responses['setup/ap-preflight']=held.append;self.pick(AP);d=self.p.get_by_role('dialog');expect(d).to_contain_text('Windows')
-        self.button('Cancel').click();self.button('Set up a Tittle').click();self.assertEqual(len(held),1)
+        self.button('Cancel').click();self.button('Set up a new Tittle').click();self.assertEqual(len(held),1)
         self.responses['setup/ap-preflight']={'ready':False,'profile':'Public','reason':'profile'};self.button(AP).click()
         held[0].fulfill(json={'ready':True,'profile':'Private','reason':'checked'});expect(d.get_by_role('status')).to_contain_text('Public');expect(self.button('Continue')).to_have_count(0)
         self.assertEqual(len(self.calls),3)

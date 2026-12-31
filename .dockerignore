@@ -7,10 +7,18 @@
 !app/
 !app/src/
 !app/src/server.js
+!app/src/physical-rename.js
+!deploy/
+!deploy/stage-hosted.py
+!tools/
+!tools/distribution_policy.py
 !app/src/lan-adapters.js
+!app/src/hosted-log.js
+!app/src/network-log.js
 !app/src/setup-ap-completion.js
 !app/src/setup-ap.js
 !app/src/setup-home-find.js
+!app/src/setup-handoff.js
 !app/src/setup-mac.js
 !app/src/setup-session.js
 !app/src/setup-smart-completion.js
@@ -24,6 +32,7 @@
 !app/src/studio-neighbor.js
 !app/src/studio-slots.js
 !app/src/studio-weather.js
+!app/src/weather-directory.js
 !app/src/rc-*.js
 !app/src/studio-settings.js
 !app/src/studio-model.js
@@ -35,6 +44,11 @@
 !app/public/studio.html
 !app/public/studio.js
 !app/public/setup-wizard.js
+!app/public/studio-completion.js
+!app/public/setup-waterfall.js
+!app/public/mode-log-fields.js
+!app/public/local-logs.js
+!app/public/hosted-logs.js
 !app/public/studio-originals.js
 !app/public/studio-weather.js
 !app/public/voxel-expression.js
@@ -85,6 +99,10 @@ app/public/preset-previews/**
 !app/public/preset-previews/sand.webp
 !app/public/preset-previews/seesaw.png
 !app/public/preset-previews/seesaw.webp
+!app/public/preset-previews/shockwave.png
+!app/public/preset-previews/shockwave.webp
+!app/public/preset-previews/sound-terrain.png
+!app/public/preset-previews/sound-terrain.webp
 !app/public/preset-previews/soundtrack.png
 !app/public/preset-previews/soundtrack.webp
 !app/public/preset-previews/sparks.png
@@ -103,7 +121,7 @@ app/public/preset-previews/**
 !app/resources/originals/
 !app/resources/originals/**
 !app/resources/weather/
-!app/resources/weather/cities.gz
+!app/resources/weather/cities.idx
 !app/resources/weather/README.md
 !app/resources/studio-build/
 !app/resources/studio-build/*.bin
@@ -129,3 +147,5 @@ app/resources/mode-pack/**
 !app/resources/mode-pack/records/5551/binaryByte.stored
 !app/resources/mode-pack/records/5606/binaryByte.stored
 !app/resources/mode-pack/records/5684/binaryByte.stored
+!app/resources/mode-pack/records/27957/binaryByte.stored
+!app/resources/mode-pack/records/27959/binaryByte.stored

@@ -40,32 +40,64 @@ export function replacementPrompt(host, {choices,device,name,current,confirm,can
 }
 
 // Receipts are not readback of the display. Android Factory may omit upload
-// counts; the standalone Original sender always supplies both counts.
+// counts. Original uploads include byte and packet counts on both transports.
 const preflightStatus = new Map(Object.entries({local_only:403, method:405, content_type:415, body_too_large:413,
   invalid_request:400, busy:409, not_found:404, factory_integrity:503}));
-function galleryResult(response, data, selection, name, who, originalBytes) {
+// Hosted New allocates its own slot; only the Original slug identifies the tile.
+// Standalone New never includes a slot ID. Keep the compact hosted reply compatible.
+function originalIdentity(data, standalone) {
+  if(standalone)return data.kind==='scene' && data.id===undefined;
+  if(data.id===undefined)return data.kind===undefined || data.kind==='scene';
+  return data.kind==='scene' && Number.isSafeInteger(data.id) && data.id>0 && data.id<=0xffffffff;
+}
+const originalPreflightStatus = new Map(Object.entries({originals_integrity:503, library_unavailable:503,
+  cube_identity:409, original_id_conflict:409, authority_changed:409, slot_pending:409, unverified_slot:409, slot_busy:409,
+  stale_plan:409, version_exhausted:409, invalid_ledger:503, invalid_pool:503, invalid_bindings:503}));
+function matchingAnimationReceipt(selection, data, standalone) {
+  if(data?.ok!==true || data.factoryOutcome!==undefined || data.error!==undefined || data.code!==undefined)return false;
+  if(selection.originalSlug!==undefined)return data.originalSlug===selection.originalSlug && originalIdentity(data,standalone);
+  return Number.isSafeInteger(selection.id) && data.id===selection.id && data.originalSlug===undefined &&
+    (data.kind===undefined || ['factory-frames','factory-binary'].includes(data.kind));
+}
+export function selectedCached(selection, data, standalone) {
+  return data?.outcome==='selected-cached' && matchingAnimationReceipt(selection,data,standalone) &&
+    data.uploadPackets===0 && (data.uploadBytes===undefined || data.uploadBytes===0);
+}
+// A first cache hit is not authority for ordinary resume. A separate interactive
+// brightness request requires both its operation key and a fresh mode check.
+export function cachedAnimationReceipt(selection, data, standalone) {
+  return selectedCached(selection,data,standalone) && data.cacheUnverified===undefined;
+}
+function galleryResult(response, data, selection, name, who, originalBytes, standaloneOriginal) {
   const original=selection.originalSlug!==undefined, library=original?'New':'Factory';
   const key=original?'originalSlug':'id';
-  const clean = response.ok && data?.ok===true && data[key]===selection[key] &&
-    data.factoryOutcome===undefined && data.error===undefined && data.code===undefined &&
-    (original ? data.kind==='scene' && data.id===undefined : data.kind===undefined || ['factory-frames','factory-binary'].includes(data.kind));
   const positive = n => Number.isSafeInteger(n) && n>0;
-  const cached = clean && data.outcome==='selected-cached' && data.uploadPackets===0 &&
-    (data.uploadBytes===undefined || data.uploadBytes===0);
-  const uploaded = clean && data.outcome==='uploaded' &&
-    (!original || (positive(originalBytes) && data.uploadBytes===originalBytes && data.uploadPackets===Math.ceil(originalBytes/512))) &&
-    (data.uploadPackets===undefined || positive(data.uploadPackets)) && (data.uploadBytes===undefined || positive(data.uploadBytes));
+  if(response.ok && original && data?.cacheUnverified===true && selectedCached(selection,data,standaloneOriginal)) {
+    return {state:'receipt', message:`New: cached selection acknowledged · ${name}`,
+      detail:`${who}: the Tittle accepted the cached selection. No upload was needed. Stored contents were not verified.`, receipt:data};
+  }
+  const cached = response.ok && cachedAnimationReceipt(selection,data,standaloneOriginal);
+  const uploaded = response.ok && data?.cacheUnverified===undefined && data?.outcome==='uploaded' && matchingAnimationReceipt(selection,data,standaloneOriginal) &&
+    ((!original && data.uploadPackets===undefined && data.uploadBytes===undefined) ||
+      (positive(data.uploadBytes) && data.uploadPackets===Math.ceil(data.uploadBytes/512) && (!original || data.uploadBytes===originalBytes)));
   if (cached || uploaded) {
-    const what = cached ? 'cached selection acknowledged' : 'upload acknowledged';
-    return {state:'receipt', message:`${library}: ${what} · ${name}`, detail:`${who}: ${what}. Visible playback was not verified.`, receipt:data};
+    const what = cached ? 'command acknowledged' : 'upload acknowledged';
+    return {state:'receipt', message:`${library}: ${what} · ${name}`, detail:`${who}: ${what}.`, receipt:data};
   }
   // These hosted route codes precede selection. Timeouts and malformed
   // device replies can occur on either side of the write: never infer a phase from prose.
   const refused = !response.ok && data?.ok===false && data.outcome===undefined &&
     (data[key]===undefined || data[key]===selection[key]) && data.uploadPackets===undefined && data.uploadBytes===undefined;
-  const phase = !refused ? null : data.factoryOutcome===undefined && preflightStatus.get(data.code)===response.status
-    ? 'not-sent' : data.factoryOutcome;
-  const summary = phase==='not-sent' ? 'not sent' : phase==='sent-unverified' ? 'sent; reply unverified' : 'send status unknown';
+  const hostedNew = refused && original && !standaloneOriginal && data.factoryOutcome===undefined;
+  if(hostedNew && response.status===503 && data.code==='receipt_failed') {
+    return {state:'error', message:`New: receipt not saved · ${name}.`,
+      detail:`${who}: the device replied, but the server could not save its receipt. Check the display before taking further action. No automatic retry.`};
+  }
+  const preflight = refused && data.factoryOutcome===undefined && (preflightStatus.get(data.code)===response.status ||
+    (hostedNew && originalPreflightStatus.get(data.code)===response.status));
+  const phase = !refused ? null : preflight ? 'not-sent' : data.factoryOutcome;
+  const summary = phase==='not-sent' ? 'not sent' : phase==='sent-unverified' ? 'sent; reply unverified' :
+    hostedNew && response.status===409 && data.code==='unverified_cache' ? 'cache unverified' : 'send status unknown';
   const reason = typeof data?.error==='string' && data.error ? data.error : `No matching ${library} receipt.`;
   const caution = phase==='not-sent' ? `No ${library} command was written.` : 'The device may have changed; check its display.';
   return {state:'error', message:`${library}: ${summary} · ${name}. ${reason}`, detail:`${who}: ${summary}. ${reason} ${caution} No automatic retry.`};
@@ -138,7 +170,7 @@ export function mountDevicePlay(root, {getTarget = () => null, getPreferred = ()
     let receipt;
     pending.add(ip);
     const standaloneOriginal = inline && selection.originalSlug && doc.documentElement.dataset.androidStandalone==='true';
-    const galleryReceipt = (inline && Number.isSafeInteger(selection.id)) || standaloneOriginal;
+    const galleryReceipt = inline && (Number.isSafeInteger(selection.id) || selection.originalSlug!==undefined);
     const who = `“${name}” · ${current.name} (${ip})`;
     let message, choices, state='error', detail;
     sending = true; if (play) play.disabled = true;
@@ -156,7 +188,7 @@ export function mountDevicePlay(root, {getTarget = () => null, getPreferred = ()
         headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
       const data = await response.json();
       if (galleryReceipt) {
-        ({state,message,detail,receipt}=galleryResult(response,data,selection,name,who,originalBytes));
+        ({state,message,detail,receipt}=galleryResult(response,data,selection,name,who,originalBytes,standaloneOriginal));
       } else if (selection.sceneId!==undefined && response.status===409 && data?.code==='replacement_required') {
         choices=data.choices ?? []; message='Not installed. No device command was sent.';
       } else if (response.status===409 && ['cube_identity','unverified_cache'].includes(data?.code) && typeof data.error==='string' && data.error.trim()) {
@@ -178,7 +210,8 @@ export function mountDevicePlay(root, {getTarget = () => null, getPreferred = ()
         else { ownedNotice?.(); ownedNotice=undefined; }
         if (!ownedNotice) receipt=undefined; // A newer action owns the header and resume state.
       }
-      originalAbort=undefined; sending = false; pending.delete(ip); finish?.({...selection,...galleryLevel},receipt);
+      originalAbort=undefined; sending = false; pending.delete(ip);
+      finish?.({...selection,...galleryLevel},receipt,galleryReceipt && receipt ? message : undefined);
     }
     if (disposed) return;
     const latest = readTarget();

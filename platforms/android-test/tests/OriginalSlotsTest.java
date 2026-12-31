@@ -10,15 +10,15 @@ import java.util.Set;
 public final class OriginalSlotsTest {
     static final String IP="192.168.1.41", MAC="02:10:20:30:ab:01";
     static final String A=String.join("", Collections.nCopies(64,"a")), B=A.replace('a','b');
-    static final String[] NAMES={"magnetic-sand","spiral-comet","prism-tide","neon-relay","snow-globe-at-midnight","pocket-loom","lighthouse-keeper"};
-    static final int[] IDS={0x4c4f0001,0x4c4f0002,0x4c4f0003,0x4c4f0004,0x4c4f0005,0x4c4f0009,0x4c4f000a};
+    static final String[] NAMES={"magnetic-sand","spiral-comet","prism-tide","neon-relay","snow-globe-at-midnight","pocket-loom","lighthouse-keeper","droplight"};
+    static final int[] IDS={0x4c4f0001,0x4c4f0002,0x4c4f0003,0x4c4f0004,0x4c4f0005,0x4c4f0009,0x4c4f000a,0x4c4f000b};
     static final Set<Integer> FACTORY=Collections.singleton(1);
     interface Action {void run() throws Exception;}
     static void denied(Action a) throws Exception {
         try {a.run();} catch(IOException expected){return;} throw new AssertionError("Operation should have been refused");
     }
     static OriginalSlots.Plan prepare(OriginalSlots m,int slug,String sha)throws IOException {
-        return m.prepare(IP,MAC,NAMES[slug],sha,FACTORY);
+        return m.prepare(IP,MAC,NAMES[slug],B.equals(sha)?2:1,sha,FACTORY);
     }
     static void lanes(File root)throws Exception {
         OriginalSlots m=new OriginalSlots(root);
@@ -26,13 +26,13 @@ public final class OriginalSlotsTest {
             OriginalSlots.Plan p=prepare(m,i,A);
             assert p.id==IDS[i] && p.version==1 && !p.known : NAMES[i];
         }
-        for(String slug:Arrays.asList(null,"", "Magnetic-sand","../pocket-loom","retired"))denied(()->m.prepare(IP,MAC,slug,A,FACTORY));
-        denied(()->m.prepare(IP,MAC,NAMES[0],A,Collections.singleton(IDS[0])));
-        for(String ip:Arrays.asList("127.0.0.1","192.168.1.041","172.32.0.1","10.255.256.1","cube.local"))denied(()->m.prepare(ip,MAC,NAMES[0],A,FACTORY));
-        for(String mac:Arrays.asList(null,"00:00:00:00:00:00","01:23:45:67:89:ab",MAC+" "))denied(()->m.prepare(IP,mac,NAMES[0],A,FACTORY));
+        for(String slug:Arrays.asList(null,"", "Magnetic-sand","../pocket-loom","retired"))denied(()->m.prepare(IP,MAC,slug,1,A,FACTORY));
+        denied(()->m.prepare(IP,MAC,NAMES[0],1,A,Collections.singleton(IDS[0])));
+        for(String ip:Arrays.asList("127.0.0.1","192.168.1.041","172.32.0.1","10.255.256.1","cube.local"))denied(()->m.prepare(ip,MAC,NAMES[0],1,A,FACTORY));
+        for(String mac:Arrays.asList(null,"00:00:00:00:00:00","01:23:45:67:89:ab",MAC+" "))denied(()->m.prepare(IP,mac,NAMES[0],1,A,FACTORY));
         for(String sha:Arrays.asList(null,A.toUpperCase(),A+"\n",A.substring(1)))denied(()->prepare(m,0,sha));
-        denied(()->m.prepare(IP,MAC,NAMES[0],A,null));
-        denied(()->m.prepare(IP,MAC,NAMES[0],A,Collections.emptySet()));
+        denied(()->m.prepare(IP,MAC,NAMES[0],1,A,null));
+        denied(()->m.prepare(IP,MAC,NAMES[0],1,A,Collections.emptySet()));
         assert root.list().length==0 : "Planning mutated storage";
     }
     static final String OTHER_IP="172.16.2.2", OTHER_MAC="02:10:20:30:AB:02";
@@ -41,21 +41,29 @@ public final class OriginalSlotsTest {
         OriginalSlots.Plan winner=prepare(m,0,A), stale=prepare(m2,0,A);
         denied(winner::complete);denied(winner::recheck);
         winner.begin();denied(winner::begin);denied(stale::begin);denied(stale::complete);
-        for(int i=0;i<NAMES.length;i++){final int index=i;denied(()->prepare(m2,index,A));}
-        denied(()->m2.prepare(IP,OTHER_MAC,NAMES[1],A,FACTORY));
-        denied(()->m2.prepare(OTHER_IP,MAC,NAMES[1],A,FACTORY));
-        OriginalSlots.Plan other=m2.prepare(OTHER_IP,OTHER_MAC,NAMES[0],A,FACTORY);
-        other.begin();other.complete();winner.complete();denied(winner::complete);
-        OriginalSlots.Plan cached=m2.prepare(IP,MAC.toUpperCase(java.util.Locale.ROOT),NAMES[0],A,FACTORY);
+        // A pending receipt cannot authorize cache-only, even when the digest matches.
+        OriginalSlots.Plan pending=prepare(m2,0,A);
+        assert !pending.known && pending.id==winner.id;denied(pending::recheck);
+        denied(()->m2.prepare(IP,MAC,NAMES[0],1,B,FACTORY));
+        denied(()->m2.prepare(IP,OTHER_MAC,NAMES[1],1,A,FACTORY));
+        denied(()->m2.prepare(OTHER_IP,MAC,NAMES[1],1,A,FACTORY));
+        OriginalSlots.Plan other=m2.prepare(OTHER_IP,OTHER_MAC,NAMES[0],1,A,FACTORY);
+        other.begin();other.complete();winner.complete();denied(winner::complete);denied(pending::begin);
+        OriginalSlots.Plan cached=m2.prepare(IP,MAC.toUpperCase(java.util.Locale.ROOT),NAMES[0],1,A,FACTORY);
         assert cached.known && cached.version==1; cached.recheck();
+        denied(()->m.prepare(IP,MAC,NAMES[0],1,B,FACTORY)); // No reuse for different bytes.
+        denied(()->m.prepare(IP,MAC,NAMES[0],0,A,FACTORY));
+        OriginalSlots.Plan retag=m.prepare(IP,MAC,NAMES[0],16,A,FACTORY);
+        assert !retag.known && retag.version==16;
+        denied(retag::recheck);
         OriginalSlots.Plan changed=prepare(m,0,B);
         assert !changed.known && changed.version==2 && changed.id==winner.id;
         changed.begin();denied(cached::recheck);changed.complete();denied(cached::begin);
-        denied(()->m2.prepare(IP,OTHER_MAC,NAMES[1],A,FACTORY));
-        denied(()->m2.prepare(OTHER_IP,MAC,NAMES[1],A,FACTORY));
+        denied(()->m2.prepare(IP,OTHER_MAC,NAMES[1],1,A,FACTORY));
+        denied(()->m2.prepare(OTHER_IP,MAC,NAMES[1],1,A,FACTORY));
         OriginalSlots.Plan same=prepare(m2,0,B);assert same.known && same.version==2;
         same.begin();same.complete();
-        assert m.prepare(OTHER_IP,OTHER_MAC,NAMES[0],A,FACTORY).known;
+        assert m.prepare(OTHER_IP,OTHER_MAC,NAMES[0],1,A,FACTORY).known;
     }
     static void damage(File root)throws Exception {
         assert root.mkdir(); OriginalSlots m=new OriginalSlots(root);OriginalSlots.Plan p=prepare(m,0,A);p.begin();p.complete();
@@ -83,11 +91,11 @@ public final class OriginalSlotsTest {
     static void exhaust(File root)throws Exception {
         assert root.mkdir();OriginalSlots m=new OriginalSlots(root);
         for(int v=1;v<=255;v++){
-            OriginalSlots.Plan p=prepare(m,0,(v%2==1)?A:B);
+            OriginalSlots.Plan p=m.prepare(IP,MAC,NAMES[0],v,(v%2==1)?A:B,FACTORY);
             assert !p.known && p.version==v && p.id==IDS[0];p.begin();p.complete();
         }
-        OriginalSlots.Plan same=prepare(new OriginalSlots(root),0,A);assert same.known && same.version==255;same.recheck();
-        denied(()->prepare(m,0,B));same.recheck();
+        OriginalSlots.Plan same=new OriginalSlots(root).prepare(IP,MAC,NAMES[0],255,A,FACTORY);assert same.known && same.version==255;same.recheck();
+        denied(()->m.prepare(IP,MAC,NAMES[0],256,B,FACTORY));same.recheck();
     }
     static void compete(File root)throws Exception {
         assert root.mkdir();OriginalSlots m=new OriginalSlots(root), m2=new OriginalSlots(new File(root,"."));
@@ -104,12 +112,12 @@ public final class OriginalSlotsTest {
     }
     static void inventory(File root)throws Exception {
         assert root.mkdir();OriginalSlots m=new OriginalSlots(root);
-        for(Integer bad:Arrays.asList(null,0,-1))denied(()->m.prepare(IP,MAC,NAMES[0],A,Collections.singleton(bad)));
+        for(Integer bad:Arrays.asList(null,0,-1))denied(()->m.prepare(IP,MAC,NAMES[0],1,A,Collections.singleton(bad)));
         java.util.Set<Integer> ids=new java.util.HashSet<>(FACTORY);
-        OriginalSlots.Plan p=m.prepare(IP,MAC,NAMES[0],A,ids);ids.add(p.id);denied(p::begin);assert root.list().length==0;
+        OriginalSlots.Plan p=m.prepare(IP,MAC,NAMES[0],1,A,ids);ids.add(p.id);denied(p::begin);assert root.list().length==0;
         ids.remove(p.id);denied(p::begin); // A refused begin is not retry authority.
-        p=m.prepare(IP,MAC,NAMES[0],A,ids);p.begin();p.complete();
-        OriginalSlots.Plan cached=m.prepare(IP,MAC,NAMES[0],A,ids);ids.add(cached.id);denied(cached::recheck);
+        p=m.prepare(IP,MAC,NAMES[0],1,A,ids);p.begin();p.complete();
+        OriginalSlots.Plan cached=m.prepare(IP,MAC,NAMES[0],1,A,ids);ids.add(cached.id);denied(cached::recheck);
     }
     public static void main(String[] args)throws Exception {
         File root=new File(args[0]);
@@ -118,12 +126,32 @@ public final class OriginalSlotsTest {
             case "restart": {
                 OriginalSlots m=new OriginalSlots(root);
                 OriginalSlots.Plan same=prepare(m,0,B);assert same.known && same.version==2;same.recheck();
-                OriginalSlots.Plan changedBack=prepare(m,0,A);assert !changedBack.known && changedBack.version==3;
+                OriginalSlots.Plan changedBack=m.prepare(IP,MAC,NAMES[0],3,A,FACTORY);assert !changedBack.known && changedBack.version==3;
                 same.begin();break; // Simulate death after begin, before an acknowledgement.
             }
             case "pending": {
-                OriginalSlots m=new OriginalSlots(root);denied(()->prepare(m,0,B));denied(()->prepare(m,1,A));
-                assert m.prepare(OTHER_IP,OTHER_MAC,NAMES[0],A,FACTORY).known; break;
+                OriginalSlots m=new OriginalSlots(root);
+                OriginalSlots.Plan retry=prepare(m,0,B);
+                assert !retry.known && retry.version==2 && retry.id==IDS[0];denied(retry::recheck);
+                denied(()->m.prepare(IP,MAC,NAMES[0],2,A,FACTORY));
+                denied(()->m.prepare(IP,OTHER_MAC,NAMES[1],1,A,FACTORY));
+                denied(()->m.prepare(OTHER_IP,MAC,NAMES[1],1,A,FACTORY));
+                OriginalSlots.Plan other=prepare(m,1,A);other.begin();other.complete();
+                denied(retry::begin); // intervening write invalidates preflight
+                denied(()->m.prepare(IP,MAC,NAMES[0],2,A,FACTORY)); // earlier digest retained
+                assert !prepare(m,0,B).known && prepare(m,1,A).known;
+                OriginalSlots.Plan late=prepare(m,0,B);late.begin();
+                OriginalSlots.Plan newer=prepare(m,0,B);newer.begin();denied(late::complete);
+                newer.reserveCache();denied(newer::complete);
+                assert m.prepare(OTHER_IP,OTHER_MAC,NAMES[0],1,A,FACTORY).known; break;
+            }
+            case "unverified": {
+                OriginalSlots m=new OriginalSlots(root);
+                OriginalSlots.Plan retry=prepare(m,0,B);
+                assert !retry.known && retry.version==2 && retry.id==IDS[0];denied(retry::recheck);
+                denied(()->m.prepare(IP,MAC,NAMES[0],2,A,FACTORY));
+                assert prepare(m,1,A).known;
+                retry.begin();retry.complete();assert prepare(m,0,B).known;break;
             }
             case "damage": damage(new File(root,"damage"));break;
             case "exhaust": exhaust(new File(root,"exhaust"));break;

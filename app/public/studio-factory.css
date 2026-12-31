@@ -4,25 +4,22 @@
 .mode-controls .preset-heading h2 { margin:0; font-size:17px; line-height:1.2; font-weight:650; letter-spacing:-.02em; }
 .picker-choices { display:flex; align-items:center; justify-content:flex-end; min-width:0; gap:6px; }
 .collection .picker-choices select { width:auto; max-width:12em; min-height:32px; border:1px solid var(--line); border-radius:5px; padding:5px; background:var(--paper); font:13px 'Segoe UI',sans-serif; }
-.preset-heading > span, #library-count { flex:none; color:var(--mut); font:12px Consolas,monospace; }
+.preset-heading > span, .picker-choices > [role=status] { flex:none; color:var(--mut); font:12px Consolas,monospace; }
 .studio-factory { min-width:0; }
 .studio-factory .factory-credit { display:block; margin:10px 0; color:var(--mut); font-size:12px; }
-/* Use explicit tracks, including for sparse grids. All rows belong to the page. */
-.factory-grid { display:grid; grid-template-columns:repeat(var(--picker-cols,6),minmax(0,1fr)); grid-auto-rows:var(--picker-row,144px); gap:10px; align-content:start; padding:4px 0; }
-.factory-grid > button { display:grid; grid-template:minmax(0,1fr) 40px / minmax(0,1fr); min-width:0; padding:0; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--paper); text-align:left; }
+/* Keep empty columns in sparse collections so filtering never enlarges a tile. */
+.factory-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,110px),1fr)); gap:7px; align-content:start; padding:4px 0; }
+.factory-grid > button { display:flex; flex-direction:column; align-items:stretch; min-width:0; padding:0; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--paper); text-align:left; }
 .factory-grid > button[aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
-.factory-grid :is(.factory-image,.preset-art) { position:relative; display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center; min-height:0; overflow:hidden; isolation:isolate; background:radial-gradient(ellipse at 50% 68%,#16292f,#0e191e 72%); }
-.factory-grid :is(.factory-image,.preset-art) :is(img,svg) { display:block; width:95%; height:90%; object-fit:contain; }
-/* Bloom previews include their own three-quarter enclosure and gallery background. */
-.factory-grid .factory-image { background:#0e191e; }
-.factory-grid .factory-image img { width:100%; height:100%; object-fit:contain; mix-blend-mode:normal; }
-.factory-grid .preset-caption { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:4px; padding:0 10px; border-top:1px solid #ffffff09; font:600 14px/16px 'Segoe UI',sans-serif; overflow-wrap:anywhere; }
+/* The raster has its own background margin. Center-crop it, not the Tittle,
+   inside a square inset 5% from a matching field (including Clock previews). */
+.factory-grid .factory-image { position:relative; display:grid; place-items:center; flex:none; width:100%; aspect-ratio:1; overflow:hidden; background:#0e191e; }
+.factory-grid .factory-image img { display:block; position:absolute; top:5%; left:5%; width:90%; height:90%; object-fit:cover; pointer-events:none; }
+.factory-grid .preset-caption { display:flex; align-items:center; min-width:0; min-height:36px; padding:4px 6px; border-top:1px solid #ffffff0d; font:600 calc(14px - 1pt)/1.16 'Segoe UI',sans-serif; overflow-wrap:anywhere; }
 .preset-caption :is(b,strong) { font-weight:inherit; }
 .preset-check { flex:none; width:14px; color:var(--accent); }
 .factory-grid button:not([aria-pressed=true]) .preset-check { visibility:hidden; }
-/* Out-of-flow artwork otherwise has zero intrinsic width on a start-aligned button. */
-.preset-picker .preset-art { align-self:stretch; justify-self:stretch; position:relative; min-height:0; overflow:hidden; background:#080b0d; }
-.preset-picker .preset-art img { position:absolute; top:0; left:0; width:100%; height:100%; object-fit:contain; pointer-events:none; }
+
 .factory-card[data-previewing]:not([aria-pressed=true]) { border-color:#89afad; }
 .factory-grid .factory-card:focus-visible { outline:2px solid #a1e9da; outline-offset:2px; }
 .factory-grid .factory-card[aria-disabled=true] { cursor:not-allowed; }
@@ -50,17 +47,16 @@
 .studio-factory .factory-dialog dt { color:var(--mut); }
 .studio-factory .factory-dialog dd { margin:0; overflow-wrap:anywhere; }
 .studio-factory .factory-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
-@media (max-width:1000px) { .factory-grid { --picker-cols:4; } }
+
 @media (max-width:680px) {
-  .factory-grid { --picker-cols:3; --picker-row:130px; }
+
   .mode-controls .preset-heading h2 { font-size:15px; }
   .collection .picker-choices select { max-width:10em; }
 }
 @media (max-width:480px) {
-  .factory-grid { --picker-cols:2; --picker-row:124px; }
-  .factory-grid .preset-caption { padding-inline:8px; }
+
   .mode-controls .preset-heading { min-height:52px; }
   .mode-controls .preset-heading h2 { font-size:14px; }
   .collection .picker-choices select { max-width:8.5em; padding-inline:2px; font-size:12px; }
-  .preset-heading > span, #library-count { font-size:11px; }
+  .preset-heading > span, .picker-choices > [role=status] { font-size:11px; }
 }

@@ -17,13 +17,19 @@ public class ModeTransferTest {
         byte[] cmd=command(slug);int op=cmd[0], id=ByteBuffer.wrap(cmd).getInt(op==0x34?4:1);
         byte[] expected=CachedModesTest.asset("mode-pack/records/"+id+"/binaryByte.stored",100000);
         int total=(expected.length+511)/512;
-        CachedModes modes=new CachedModes(CachedModesTest::asset,behavior.equals("deadline")?500:20000);
-        String token=CachedModesTest.issue(modes);
+        boolean idleLate=behavior.equals("idleLateAck");long[] now={0};
+        CachedModes modes=new CachedModes(CachedModesTest::asset,behavior.equals("deadline")?500:20000,()->now[0]);
+        int minor=(slug.equals("sound-terrain") || slug.equals("shockwave"))?10:5;
+        String token=modes.issue(modes.beginProbe(),IP,TittleStatus.parse(CachedModesTest.status(2,minor)),CachedModesTest.MAC);
+        if(idleLate)now[0]=TimeUnit.MINUTES.toNanos(30);
         try(ServerSocket server=new ServerSocket(0,1,InetAddress.getLoopbackAddress())){
             server.setSoTimeout(3000);
-            int[] connects={0},received={0};
+            int[] connects={0},received={0},identityReads={0};
             CachedModes.Link link=new CachedModes.Link(){
                 public void requireLan(){}
+                public String identity(CachedModes.Session session,TittleStatus.Reply status,long end,CachedModes.Guard current)throws IOException{
+                    current.check();check(idleLate && ++identityReads[0]==1,"unexpected identity lookup");return CachedModesTest.MAC;
+                }
                 public CachedModes.Session open(long end)throws IOException{
                     check(++connects[0]==1,"reconnect");
                     Socket s=new Socket(server.getInetAddress(),server.getLocalPort());s.setTcpNoDelay(true);return new ModeSocket(s);
@@ -34,9 +40,14 @@ public class ModeTransferTest {
                     socket.setSoTimeout(4000);socket.setTcpNoDelay(true);
                     DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
                     check(Arrays.equals(read(in,5),new byte[]{0x60,1,0,13,10}),"status request");
-                    byte[] status=CachedModesTest.status(2,5);out.write(status,0,7);out.write(status,7,status.length-7);
+                    byte[] status=CachedModesTest.status(2,minor);out.write(status,0,7);out.write(status,7,status.length-7);
                     check(Arrays.equals(read(in,cmd.length),cmd),"selected preset command");
-                    if(behavior.equals("hit"))out.write(new byte[]{0,0,(byte)op,0,13,10});
+                    if(idleLate){
+                        Thread.sleep(3100); // Within the Clock selection window, outside Music's.
+                        try{out.write(new byte[]{0,0,(byte)op,0,13,10});}
+                        catch(SocketException alreadyClosed){if(error==null)throw alreadyClosed;}
+                    }
+                    else if(behavior.equals("hit"))out.write(new byte[]{0,0,(byte)op,0,13,10});
                     else if(behavior.equals("otherMode"))out.write(new byte[]{0,0,(byte)(op==0x34?0x41:0x34),1,1,13,10});
                     else if(behavior.equals("shortMiss"))out.write(new byte[]{0,1,1,13,10});
                     else{
@@ -68,24 +79,26 @@ public class ModeTransferTest {
                             if(index==1 && error!=null && !(behavior.endsWith("Final")))break;
                         }
                     }
-                    try{check(in.read()==-1,"extra packet after verdict");}catch(SocketException closed){if(!behavior.equals("deadline"))throw closed;}
+                    try{check(in.read()==-1,"extra packet after verdict");}catch(SocketException closed){if(!behavior.equals("deadline") && !(idleLate && error!=null))throw closed;}
                 }return null;
             });Thread worker=new Thread(peer,"mode-loopback-peer");worker.setDaemon(true);worker.start();
             long started=System.nanoTime();
             try{
-                CachedModes.Result result=modes.start(IP,token,slug,cmd,link,behavior.equals("resumeMiss"));
+                CachedModes.Result result=modes.start(IP,token,slug,cmd,link,behavior.equals("resumeMiss"),null,idleLate,new CachedModes.Intent(1));
                 check(error==null,"expected "+error);
-                boolean hit=behavior.equals("hit");check(result.modeAckVerified==hit && result.uploadAckVerified!=hit,"wrong evidence");
+                boolean hit=behavior.equals("hit") || idleLate;check(result.modeAckVerified==hit && result.uploadAckVerified!=hit,"wrong evidence");
                 check(result.uploadPackets==(hit?0:total) && result.uploadBytes==(hit?0:expected.length),"wrong receipt");
             }catch(CachedModes.Failure e){check(e.code.equals(error),behavior+": "+e.code+" != "+error);}
             if(behavior.equals("deadline"))check(System.nanoTime()-started<TimeUnit.SECONDS.toNanos(2),"no total deadline");
+            check(identityReads[0]==(idleLate?1:0),"unexpected renewal count");
             peer.get(5,TimeUnit.SECONDS);check(connects[0]==1,"session count");
             if(behavior.equals("deadline"))check(received[0]>0 && received[0]<total,"deadline did not cut off transfer");
-            else if(error==null || behavior.endsWith("Final"))check(received[0]==(behavior.equals("hit")?0:total),"payload count");
+            else if(error==null || behavior.endsWith("Final"))check(received[0]==(behavior.equals("hit") || idleLate?0:total),"payload count");
             else check(received[0]==((error.equals("mode_ack_unverified") || error.equals("data_required"))?0:2),"extra or missing packet");
         }
     }
     public static void main(String[] args)throws Exception{
+        scenario("digital","idleLateAck",null);scenario("sound-terrain","idleLateAck","mode_ack_unverified");
         for(String slug:CachedModes.slugs())scenario(slug,"exact",null);
         for(String slug:new String[]{"digital","box"}){
             scenario(slug,"resumeMiss","data_required");
@@ -100,6 +113,6 @@ public class ModeTransferTest {
         catch(CachedModes.Failure e){check(e.code.equals("asset_unverified"),"wrong pin gate");}
         try{corrupt.start(IP,token,"box",command("glow"),null);throw new AssertionError("accepted mismatched asset");}
         catch(CachedModes.Failure e){check(e.code.equals("invalid_request"),"wrong selected record gate");}
-        System.out.println("PASS: 19 pinned record transfers, single-socket hits/misses, strict indexed ACKs, final silence, selection change and total deadline");
+        System.out.println("PASS: 21 pinned record transfers, single-socket hits/misses, strict indexed ACKs, final silence, selection change and total deadline");
     }
 }

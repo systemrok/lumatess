@@ -95,7 +95,7 @@ class GalleryOutline(unittest.TestCase):
 
     def test_originals_contain_the_bloom_enclosure(self):
         files = sorted((self.gallery / 'originals').glob('*.webp'))
-        self.assertEqual(len(files), 14)
+        self.assertEqual(len(files), 16)  # All eight Originals: poster and motion.
         for path in files:
             with self.subTest(asset=path.name), Image.open(path) as source:
                 for frame in sorted({0, source.n_frames // 2, source.n_frames - 1}):

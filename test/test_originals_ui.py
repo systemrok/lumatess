@@ -90,18 +90,25 @@ class Studio(unittest.TestCase):
     def paths(self):
         return [p for _, p, _ in self.requests]
 
+    def assert_plain_gallery(self):
+        panel = self.page.locator('#panel-animation')
+        expect(panel.locator('.factory-card[aria-pressed], .factory-card[aria-selected], .preset-check')).to_have_count(0)
+
     def test_factory_tile_activates_in_place_without_a_device(self):
         self.animation()
         row = FACTORY[0]
         card = self.page.locator('#factory-tools .factory-card').filter(has_text=row['name'])
         card.click()
-        expect(card).to_have_attribute('aria-pressed', 'true')
+        self.assert_plain_gallery()
         expect(card).to_have_accessible_name(row['name'])
         expect(self.page.locator('.animation-feedback')).not_to_be_visible()
         expect(card.locator('.preset-caption strong')).to_have_text(row['name'])
-        expect(card.locator('.preset-check[aria-hidden=true]')).to_be_visible()
+        expect(card.locator('.preset-caption')).to_have_text(row['name'])
         expect(self.page.get_by_role('dialog')).to_have_count(0)
         expect(card.locator('img')).to_have_attribute('src', 'factory-pack/'+row['motion']+'?v='+row['motionSha256'])
+        self.page.mouse.move(0,0)
+        expect(card.locator('img')).to_have_attribute('src', 'factory-pack/'+row['poster']+'?v='+row['posterSha256'])
+        card.hover()
         self.page.emulate_media(reduced_motion='reduce')
         expect(card.locator('img')).to_have_attribute('src', 'factory-pack/'+row['poster']+'?v='+row['posterSha256'])
         self.assertFalse(any(m != 'GET' for m, _, _ in self.requests))
@@ -116,12 +123,13 @@ class Studio(unittest.TestCase):
         expect(self.page.locator('#library-collection')).to_have_value('originals')
         cards = self.page.locator('#originals-library button.factory-card')
         expect(cards).to_have_count(len(ROWS))
-        for i, card in enumerate(cards.all()):
-            expect(card.locator('strong')).to_have_text(ROWS[i]['title'])
-            expect(card).to_have_attribute('aria-pressed', 'false')
-            expect(card).to_have_accessible_name(ROWS[i]['title'])
+        self.assert_plain_gallery()
+        ordered = sorted(ROWS, key=lambda row: row['title'].casefold())
+        for card, row in zip(cards.all(), ordered, strict=True):
+            expect(card.locator('.preset-caption')).to_have_text(row['title'])
+            expect(card).to_have_accessible_name(row['title'])
             expect(card.locator('img')).to_have_attribute('loading', 'lazy')
-            expect(card.locator('img')).to_have_attribute('src', f"originals/{ROWS[i]['slug']}/poster.webp")
+            expect(card.locator('img')).to_have_attribute('src', f"originals/{row['slug']}/poster.webp")
         panel = self.page.locator('#originals-library')
         expect(panel.locator('h2:visible')).to_have_count(0)
         expect(self.page.locator('#library-count')).to_have_text(str(len(ROWS)))
@@ -135,8 +143,11 @@ class Studio(unittest.TestCase):
         def geometry(panel):
             cards = self.page.locator(panel + ' .factory-card')
             expect(cards).to_have_count(len(ROWS))
-            expect(cards.first.locator('img')).to_be_visible()
-            cards.first.locator('img').evaluate('img => img.decode()')
+            # Layout can precede the viewport observer's first source assignment.
+            image=cards.first.locator('img[src]')
+            expect(image).to_be_visible()
+            image.evaluate('img => img.decode()')
+            self.assertGreater(image.evaluate('img=>img.naturalWidth'),0)
             return cards.evaluate_all("""cards => {
                 const boxes = cards.map(c => c.getBoundingClientRect());
                 const card = boxes[0], grid = getComputedStyle(cards[0].parentNode);
@@ -156,7 +167,10 @@ class Studio(unittest.TestCase):
                 originals = geometry('#originals-library')
                 self.assertGreaterEqual(factory['columns'], 2)
                 self.assertFalse(originals['overflow'])
-                for key in ['columns', 'x', 'width', 'height', 'imageHeight', 'gap']:
+                # A wrapped caption may increase row height; the art must not resize.
+                for geom in (originals, factory):
+                    self.assertGreaterEqual(geom['height'], geom['imageHeight']+38-.1)
+                for key in ['columns', 'x', 'width', 'imageHeight', 'gap']:
                     self.assertEqual(originals[key], factory[key], (key, originals, factory))
 
     def test_collection_bar_and_grid_anchors(self):
@@ -186,11 +200,22 @@ class Studio(unittest.TestCase):
                 capture('filtered'); category.select_option(''); self.assertEqual(bounds(cards.first),first)
                 self.collection('originals'); expect(category).to_be_hidden()
                 item=p.locator('#originals-library .factory-card').first; expect(item).to_be_visible()
-                self.assertEqual(bounds(item), first)
+                for key in ('x','y','width','right'):
+                    self.assertEqual(bounds(item)[key], first[key])
                 measurements[width]=dict(factory=first, originals=bounds(item), controls=bar)
                 capture('originals'); self.assertFalse(p.evaluate('document.documentElement.scrollWidth>innerWidth'))
         if folder := os.environ.get('LUMATESS_LIBRARY_CAPTURES'):
             (Path(folder) / 'geometry.json').write_text(json.dumps(measurements, indent=2), encoding='utf-8')
+
+    def test_originals_use_factory_collation_on_display_titles(self):
+        # Neither manifest order, slug order nor case-sensitive sorting matches this sequence.
+        self.rows = [dict(row, title=title) for row, title in zip(ROWS,
+            ['Zulu', 'alpha', 'Éclair', 'Bravo', 'golf', 'Delta', 'Hotel', 'Foxtrot'], strict=True)]
+        self.open_originals()
+        labels = self.page.locator('#originals-library .preset-caption strong')
+        expect(labels).to_have_count(8)
+        self.assertEqual(labels.all_text_contents(),
+                         ['alpha', 'Bravo', 'Delta', 'Éclair', 'Foxtrot', 'golf', 'Hotel', 'Zulu'])
 
     def test_factory_collation_ties_use_numeric_id(self):
         # The real pack has no tied names. Use reverse ID order and base-equivalent labels.
@@ -219,18 +244,18 @@ class Studio(unittest.TestCase):
         self.assertFalse(any(m!='GET' for m,_,_ in self.requests))
         self.assertFalse(any('excerpt.webp' in path or 'motion.webp' in path for path in self.paths()))
 
-    def test_only_one_selection_across_collections(self):
-        self.open_originals(); row=ROWS[2]; card=self.button(row['title']); card.press('Enter')
-        expect(card).to_have_attribute('aria-pressed','true')
+    def test_no_active_tile_on_collection_or_tab_return(self):
+        self.open_originals(); row=ROWS[2]; card=self.button(row['title'])
+        self.page.locator('#library-collection').press('Tab'); card.focus(); card.press('Enter')
         expect(card.locator('img')).to_have_attribute('src',f"originals/{row['slug']}/motion.webp")
         expect(self.page.get_by_role('dialog')).to_have_count(0)
         self.collection('factory'); factory=self.button(FACTORY[0]['name']); factory.click()
-        expect(factory).to_have_attribute('aria-pressed','true')
-        self.collection('originals'); expect(card).to_have_attribute('aria-pressed','false')
+        self.assert_plain_gallery()
+        self.collection('originals'); self.tab('Lamp'); self.animation()
+        expect(card).to_be_visible(); self.assert_plain_gallery()
         expect(card.locator('img')).to_have_attribute('src',f"originals/{row['slug']}/poster.webp")
         self.page.emulate_media(reduced_motion='reduce'); card.click()
-        expect(card).to_have_attribute('aria-pressed','true'); expect(card.locator('img')).to_have_attribute('src',f"originals/{row['slug']}/poster.webp")
-        expect(self.page.locator('#panel-animation [aria-pressed=true]')).to_have_count(1)
+        self.assert_plain_gallery(); expect(card.locator('img')).to_have_attribute('src',f"originals/{row['slug']}/poster.webp")
         self.assertFalse(any(m!='GET' for m,_,_ in self.requests))
 
     def connect(self):
@@ -257,22 +282,30 @@ class Studio(unittest.TestCase):
         self.assertNotIn('api/studio/device/play', self.paths())
         cached={'ok':True,'originalSlug':ROWS[3]['slug'],'outcome':'selected-cached','uploadPackets':0}
         self.allowed_posts['api/studio/device/play'] = cached
-        play.press('Enter'); expect(play).to_have_attribute('aria-pressed','true')
-        expect(self.page.locator('#selection-mode')).to_have_text('Acknowledged: Animation')
+        play.press('Enter'); self.assert_plain_gallery()
+        receipt='New: command acknowledged · '+ROWS[3]['title']
+        expect(self.page.locator('#selection-mode')).to_have_text(receipt)
         self.allowed_posts['api/off']={'ok':True,'responseHex':'00 00 10 00 0d 0a'}
         self.page.locator('#device-power').click();expect(self.page.locator('#selection-mode')).to_have_text('Acknowledged: Off')
         self.allowed_posts['api/studio/device/play']=cached;self.page.locator('#device-resume').click()
-        expect(self.page.locator('#selection-mode')).to_have_text('Acknowledged: Animation')
+        expect(self.page.locator('#selection-mode')).to_have_text(receipt)
         first={'ip':'192.0.2.10','brightness':255,'originalSlug':ROWS[3]['slug']}
         self.assertEqual([body for method,p,body in self.requests if p=='api/studio/device/play'],[first,dict(first,cacheOnly=True)])
 
 
+    def explicit_lamp(self):
+        ip=self.page.locator('#active-device').input_value();level=int(self.page.locator('#header-brightness').input_value())
+        self.allowed_posts['api/light']={'ok':True,'responseHex':'00 00 10 00 0d 0a'}
+        n=len(self.requests);self.page.locator('#device-resume').click()
+        expect(self.page.locator('#selection-mode')).to_have_text('Acknowledged: Lamp')
+        self.assertEqual([r for r in self.requests[n:] if r[0]=='POST'],[('POST','api/light',dict(ip=ip,red=255,green=106,blue=0,intensity=level))])
+
     def test_original_slug_must_match_before_power_can_resume(self):
         self.connect();self.open_originals();card=self.button(ROWS[0]['title'])
         self.allowed_posts['api/studio/device/play']={'ok':True,'originalSlug':ROWS[1]['slug'],'outcome':'selected-cached','uploadPackets':0}
-        card.click();expect(self.page.locator('#power-status')).to_contain_text('No matching Original receipt')
+        card.click();expect(self.page.locator('#power-status')).to_contain_text('No matching New receipt')
         self.page.locator('#header-brightness').fill('41');on=self.page.locator('#device-resume')
-        expect(on).to_have_attribute('aria-pressed','false');on.click();expect(self.page.locator('#power-status')).to_contain_text('Choose a mode')
+        expect(on).to_have_attribute('aria-pressed','false');self.explicit_lamp()
         self.assertEqual(self.paths().count('api/studio/device/play'),1)
 
     def test_pending_tile_blocks_both_collections_and_surfaces_ack_failure(self):
@@ -282,14 +315,14 @@ class Studio(unittest.TestCase):
         held=[]; self.page.route('**/api/studio/device/play',lambda r:held.append(r))
         with self.page.expect_request('**/api/studio/device/play',timeout=3000): card.click()
         before=card.bounding_box(); self.collection('originals'); new=self.button(ROWS[0]['title']); new.click()
-        expect(new).to_have_attribute('aria-pressed','false'); self.collection('factory'); card.click()
+        self.assert_plain_gallery(); self.collection('factory'); card.click()
         self.assertEqual([r.request.post_data_json for r in held],[{'id':row['id'],'ip':'192.0.2.10','brightness':255}])
         held[0].fulfill(status=502,json={'ok':False,'error':'Selection ACK missing'})
         error=self.page.locator('#header-status #power-status'); expect(error).to_contain_text('Selection ACK missing')
         self.assertEqual(card.bounding_box(),before)
         expect(self.page.locator('main')).not_to_contain_text('Selection ACK missing')
-        self.tab('Settings'); self.page.go_back(); expect(card).to_have_attribute('aria-pressed','true')
-        self.page.locator('#device-resume').click();expect(self.page.locator('#power-status')).to_contain_text('Choose a mode')
+        self.tab('Settings'); self.page.go_back(); expect(card).to_be_visible(); self.assert_plain_gallery()
+        self.explicit_lamp()
         self.assertEqual(len(held),1)
 
     def test_late_ack_cannot_advance_the_new_peer_or_replay_a_selection(self):
@@ -301,26 +334,52 @@ class Studio(unittest.TestCase):
         self.allowed_posts['api/probe']={'device':other}; self.allowed_posts['api/saved-tittles']={'tittles':[other]}
         self.button('Probe and select').click(); expect(self.page.get_by_text('Selected: Other fixture · 192.0.2.11:9999')).to_be_visible()
         with self.page.expect_response('**/api/studio/device/play'): held[0].fulfill(json={'ok':True})
-        self.animation(); expect(card).to_have_attribute('aria-pressed','true')
-        self.page.locator('#device-resume').click();expect(self.page.locator('#power-status')).to_contain_text('Choose a mode')
+        self.animation(); expect(card).to_be_visible(); self.assert_plain_gallery()
+        self.explicit_lamp()
         self.assertEqual([r.request.post_data_json for r in held],[{'ip':'192.0.2.10','id':row['id'],'brightness':255}])
         with self.page.expect_request('**/api/studio/device/play'): card.click()
         self.assertEqual(held[1].request.post_data_json,{'ip':'192.0.2.11','id':row['id'],'brightness':255})
-        held[1].fulfill(json={'ok':True,'outcome':'selected-cached','id':row['id'],'uploadPackets':0}); expect(self.page.locator('#selection-mode')).to_have_text('Acknowledged: Animation')
+        held[1].fulfill(json={'ok':True,'outcome':'selected-cached','id':row['id'],'uploadPackets':0}); expect(self.page.locator('#selection-mode')).to_have_text('Factory: command acknowledged · '+row['name'])
+
+    def test_ack_on_a_then_switch_to_b_never_highlights_or_replays(self):
+        a,b = '192.0.2.10','192.0.2.11'
+        devices = [dict(ipAddress=ip,name=name,source='device-status',port=9999) for ip,name in [(a,'Desk'),(b,'Shelf')]]
+        self.saved_tittles = devices
+        self.page.reload(); self.animation()
+        menu = self.page.get_by_role('combobox',name='Device',exact=True)
+        def choose(device):
+            self.allowed_posts['api/saved-tittles'] = {'tittles':devices}
+            self.allowed_posts['api/probe'] = {'device':device}
+            menu.select_option(device['ipAddress'])
+            expect(self.page.locator('#power-status')).to_contain_text(device['name']+' connected')
+            expect(self.page.locator('#device-power')).to_be_enabled()
+        choose(devices[0]); row = FACTORY[0]; card = self.button(row['name'])
+        self.allowed_posts['api/studio/device/play'] = dict(ok=True,id=row['id'],outcome='selected-cached',uploadPackets=0)
+        card.click(); expect(self.page.locator('#selection-mode')).to_have_text('Factory: command acknowledged · '+row['name'])
+        choose(devices[1]); expect(menu).to_have_value(b)
+        expect(self.page.locator('#selection-mode')).to_have_text('Mode not reported')
+        self.page.mouse.move(0,0); expect(card.locator('img')).to_have_attribute('src','factory-pack/'+row['poster']+'?v='+row['posterSha256'])
+        self.collection('originals'); self.button(ROWS[0]['title']).hover(); self.tab('Lamp'); self.animation()
+        self.collection('factory'); expect(card).to_be_visible(); self.assert_plain_gallery()
+        self.assertEqual([path for method,path,_ in self.requests if method!='GET'], [
+            'api/probe','api/saved-tittles','api/studio/device/play','api/probe','api/saved-tittles'])
+        self.assertEqual([body for _,path,body in self.requests if path=='api/studio/device/play'],
+                         [{'ip':a,'id':row['id'],'brightness':255}])
 
     def test_original_refusals_show_stage_in_header_without_replay(self):
         self.connect(); self.open_originals(); card=self.button(ROWS[0]['title']); calls=[]
-        for code,detail in [('cube_identity','Cannot identify this Tittle. Nothing sent. Open Settings → Probe and select.'),
-                            ('unverified_cache','Cached scene selected; contents unverified. No upload sent.'),
-                            ('unverified_cache','No confirmed slot for this animation. Nothing sent.')]:
+        for code,summary,detail in [('cube_identity','not sent','Cannot identify this Tittle. Nothing sent. Open Settings → Probe and select.'),
+                            ('unverified_slot','not sent','Stored copy unverified. Choose a different animation.'),
+                            ('unverified_cache','cache unverified','Cached scene selected; contents unverified. No upload sent.'),
+                            ('unverified_cache','cache unverified','No confirmed slot for this animation. Nothing sent.')]:
             def reply(route):
                 calls.append(route.request.post_data_json)
-                route.fulfill(status=409,json={'code':code,'error':detail})
+                route.fulfill(status=409,json={'ok':False,'code':code,'error':detail})
             self.page.route('**/api/studio/device/play',reply)
             card.click()
-            expect(self.page.locator('#power-status')).to_have_text('192.0.2.10: '+detail,timeout=1500)
+            expect(self.page.locator('#power-status')).to_have_text(f"New: {summary} · {ROWS[0]['title']}. {detail}",timeout=1500)
             self.page.unroute('**/api/studio/device/play',reply)
-        self.assertEqual(calls,[{'ip':'192.0.2.10','originalSlug':ROWS[0]['slug'],'brightness':255}]*3)
+        self.assertEqual(calls,[{'ip':'192.0.2.10','originalSlug':ROWS[0]['slug'],'brightness':255}]*4)
 
     def test_shared_sender_requires_reviewed_replacement(self):
         # Mount the production managed sender without the retired personal-library screen.

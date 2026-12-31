@@ -12,6 +12,7 @@ import {
   parseAck,
   parseDeviceInfo,
   parseDeviceStatus,
+  enrichDeviceFirmware,
   mergeDeviceRecord,
   probeTittle,
   scanForTittles,
@@ -48,7 +49,24 @@ assert.deepEqual(parseDeviceStatus(observedLiveStatusPacket), {
   firmwareVersionLabel: '2.10',
   firmwareVersionHigh: 2,
   firmwareVersionLow: 10,
+  storageUsedTenthsMiB: 11,
 });
+// 2.10 encodes whole MiB and a decimal digit, not a 16-bit byte count.
+for (const [whole, digit, expected] of [[0,0,0], [4,2,42], [15,8,158], [16,0,160],
+    [4,10,undefined], [16,1,undefined], [255,0,undefined]]) {
+  const status = Buffer.from(observedLiveStatusPacket);
+  status[4] = whole; status[5] = digit;
+  const parsed = parseDeviceStatus(status);
+  assert.equal(parsed.storageUsedTenthsMiB, expected);
+  assert.equal(parsed.name, 'Spin-R'); // Invalid optional usage must not break discovery.
+}
+for (const minor of [5,9,11]) {
+  const status = Buffer.from(observedLiveStatusPacket);
+  status[2] = minor;
+  assert.equal(parseDeviceStatus(status).storageUsedTenthsMiB, undefined);
+}
+const shortStatus = Buffer.concat([observedLiveStatusPacket.subarray(0,25), Buffer.from('\r\n')]);
+assert.equal(parseDeviceStatus(shortStatus).storageUsedTenthsMiB, undefined);
 assert.deepEqual(mergeDeviceRecord(
   { name: 'Spin-R', macAddress: '02:00:00:00:00:01', ipAddress: '192.0.2.10', source: 'device-info' },
   { name: 'Spin-R', macAddress: '', ipAddress: '192.0.2.10', firmwareVersionLabel: '2.10', source: 'manual-probe' },
@@ -105,6 +123,9 @@ const probed = await new Promise((resolve, reject) => {
   server.listen(TITTLE_TCP_PORT, '127.0.0.1', async () => {
     try {
       const result = await probeTittle('127.0.0.1');
+      const discovered = await enrichDeviceFirmware({ipAddress:'127.0.0.1', macAddress:'02:00:00:00:00:02'});
+      assert.equal(discovered.storageUsedTenthsMiB, 11);
+      assert.equal(discovered.macAddress, '02:00:00:00:00:02');
       server.close();
       resolve(result);
     } catch (err) {
@@ -118,6 +139,7 @@ assert.equal(probed.name, 'Spin-R');
 assert.equal(probed.firmwareVersionLabel, '2.10');
 assert.equal(probed.firmwareVersion, '2.10');
 assert.equal(probed.source, 'device-status');
+assert.equal(probed.storageUsedTenthsMiB, 11);
 
 const udpDiscovered = await new Promise((resolve, reject) => {
   const fake = dgram.createSocket('udp4');

@@ -11,23 +11,26 @@ import org.json.*;
  * can add a title, select a file, or authorize replacement bytes. */
 final class OriginalCatalog {
     private static final class Pin {
-        final String slug,sha; final int size;
-        Pin(String slug,int size,String sha){this.slug=slug;this.size=size;this.sha=sha;}
+        final String slug,sha; final int version,size;
+        Pin(String slug,int version,int size,String sha){this.slug=slug;this.version=version;this.size=size;this.sha=sha;}
     }
     // Reviewed app/resources/originals/manifest.json playback projection. Keep retired lanes retired.
     private static final Pin[] PINS={
-        new Pin("magnetic-sand",684,"f930c09001a8729371be824e46a378e96875faa8cf8408165765ea446249d1cd"),
-        new Pin("spiral-comet",416,"853a5c95da49feb9027047dcd365e997cfe8d7249fa74da112cc6913ed1929b8"),
-        new Pin("prism-tide",560,"4e58c1c25dd1d600785cf3b53948222b0a3c67235e9b0e6f8e250fc5401d0b37"),
-        new Pin("neon-relay",888,"5c5a651028444e96521e00c1223b01dd14f3bc79ad0a1a1e2b15962cbdb237a5"),
-        new Pin("snow-globe-at-midnight",420,"7fd7492fa0f3f638be4decf3928c9355e7155b4ec389e86e910a821ee6af086a"),
-        new Pin("pocket-loom",2328,"29a52300906b2008ddc8703fc4775d42a0848f1fe551a62aa9ff5905c4526d58"),
-        new Pin("lighthouse-keeper",1900,"c2cc07d7f942739a87673bc6da0b841014fbf4e4bc58b465a98f83e574670ba9")
+        new Pin("magnetic-sand",1,684,"f930c09001a8729371be824e46a378e96875faa8cf8408165765ea446249d1cd"),
+        new Pin("spiral-comet",16,3040,"378b11ed5cd51edb8076f2389bc0a365aa5f115fc429099bb0978e19058fd9d0"),
+        new Pin("prism-tide",1,560,"4e58c1c25dd1d600785cf3b53948222b0a3c67235e9b0e6f8e250fc5401d0b37"),
+        new Pin("neon-relay",1,888,"5c5a651028444e96521e00c1223b01dd14f3bc79ad0a1a1e2b15962cbdb237a5"),
+        new Pin("snow-globe-at-midnight",1,420,"7fd7492fa0f3f638be4decf3928c9355e7155b4ec389e86e910a821ee6af086a"),
+        new Pin("pocket-loom",16,2328,"29a52300906b2008ddc8703fc4775d42a0848f1fe551a62aa9ff5905c4526d58"),
+        new Pin("lighthouse-keeper",16,1900,"c2cc07d7f942739a87673bc6da0b841014fbf4e4bc58b465a98f83e574670ba9"),
+        new Pin("droplight",1,992,"b8ea7ca86a62f674f344a3de400a80e2e617f866a318fae6c6e8e9e1effd734c")
     };
     private static final String FACTORY_IDS="85fbd25b00686843bf87e8b55d3f4804a44014bdbf6bc96d1d7c4edfe88b2c11";
-    final byte[] payload; final String sha; final Set<Integer> factory;
-    private OriginalCatalog(byte[] data,String sha,Set<Integer> factory){payload=data;this.sha=sha;this.factory=Collections.unmodifiableSet(factory);}
+    final byte[] payload; final int version; final String sha; final Set<Integer> factory;
+    private OriginalCatalog(byte[] data,Pin pin,Set<Integer> factory){payload=data;version=pin.version;sha=pin.sha;this.factory=Collections.unmodifiableSet(factory);}
     private static Pin pin(String slug){for(Pin pin:PINS)if(pin.slug.equals(slug))return pin;return null;}
+    static boolean hasSlug(String slug){return pin(slug)!=null;}
+    static boolean matchesPin(String slug,String sha){Pin p=pin(slug);return p!=null && p.sha.equals(sha);}
     private static String hash(byte[] data){
         try{StringBuilder s=new StringBuilder();for(byte b:MessageDigest.getInstance("SHA-256").digest(data))s.append(String.format(Locale.ROOT,"%02x",b&255));return s.toString();}
         catch(NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
@@ -54,7 +57,7 @@ final class OriginalCatalog {
             if(!FACTORY_IDS.equals(hash(serialized.toString().getBytes(StandardCharsets.US_ASCII))))throw invalid();
             byte[] data=assets.read("gallery/originals/"+requested.slug+".bin",requested.size);
             if(data.length!=requested.size || !requested.sha.equals(hash(data)))throw invalid();
-            return new OriginalCatalog(data,requested.sha,ids);
+            return new OriginalCatalog(data,requested,ids);
         }catch(JSONException|IOException e){throw invalid();}
     }
 }

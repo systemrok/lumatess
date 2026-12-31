@@ -10,7 +10,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from PIL import Image, ImageChops
 from playwright.sync_api import expect
-import test_unified_picker_layout as shell
+
+if __package__:
+    from . import test_unified_picker_layout as shell
+else:
+    import test_unified_picker_layout as shell
 
 ROOT = shell.APP.parent
 sys.path.insert(0, str(ROOT/'platforms/android-test'))
@@ -53,7 +57,7 @@ class Preview(unittest.TestCase):
         for kind,grid in [('clock','face'),('music','effect')]:
             show(p,kind)
             expect(p.locator('#control-'+grid+' button')).to_have_count(0)
-            expect(p.locator('#control-'+kind+'-count')).to_have_text('0 '+('faces' if kind=='clock' else 'effects'))
+            expect(p.locator('#control-'+kind+'-count')).to_have_text('0 faces' if kind=='clock' else '0')
             expect(p.locator('#control-'+grid)).to_contain_text('No verified')
 
     def test_all_19_disconnected_previews_and_idle(self):
@@ -66,11 +70,12 @@ class Preview(unittest.TestCase):
                 img.evaluate('i=>i.decode()');expect(tile).to_be_disabled();tile.hover()
                 expect(img).to_have_attribute('src',f'preset-previews/{slug}.webp');img.evaluate('i=>i.decode()')
                 expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(1)
-                if slug in ('lifting','glow'):self.moving_pixels(tile,slug)
+                if slug in ('lifting','motion','glow'):self.moving_pixels(tile,slug)
                 p.mouse.move(0,0);expect(img).to_have_attribute('src',f'preset-previews/{slug}.png')
-            expect(p.locator('#control-'+grid+' [aria-pressed=true]')).to_have_count(1)
+            expect(p.locator('#control-'+grid).locator('button[aria-pressed], .preset-check')).to_have_count(0)
         self.assertCountEqual(seen,shell.MODES)
-        tile.hover();p.emulate_media(reduced_motion='reduce');expect(img).to_have_attribute('src',f'preset-previews/{slug}.png');img.evaluate('i=>i.decode()')
+        tile.hover();expect(img).to_have_attribute('src',f'preset-previews/{slug}.webp')
+        p.emulate_media(reduced_motion='reduce');expect(img).to_have_attribute('src',f'preset-previews/{slug}.png');img.evaluate('i=>i.decode()')
         still=snap(img);p.wait_for_timeout(340);self.assertIsNone(ImageChops.difference(still,snap(img)).getbbox())
         p.emulate_media(reduced_motion='no-preference');expect(img).to_have_attribute('src',f'preset-previews/{slug}.webp')
         show(p,'lamp');expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(0)
@@ -88,30 +93,42 @@ class Preview(unittest.TestCase):
             html=subprocess.check_output(['node','--input-type=module','-e',script,platform],cwd=ROOT)
             p.route(shell.URL,lambda r:r.fulfill(content_type='text/html',body=html));p.reload();show(p,'clock')
             expect(p.locator('html')).to_have_attribute('data-help-edition',edition);expect(p.locator('#device-power')).to_be_enabled()
+            def check_order(selector, count):
+                titles=p.locator(selector+' .preset-caption strong')
+                expect(titles).to_have_count(count)
+                labels=titles.all_text_contents()
+                self.assertEqual(labels, sorted(labels, key=str.casefold), edition)
+            check_order('#control-face', 7)
             tile=p.get_by_role('button',name='Motion',exact=True);expect(tile).to_be_enabled()
             p.get_by_role('button',name='Lifting',exact=True).focus();p.keyboard.press('Tab');expect(tile).to_be_focused()
-            expect(tile.locator('.preset-art img[src$=".webp"]')).to_be_visible();expect(tile).to_have_attribute('aria-pressed','false')
+            expect(tile.locator('.preset-art img[src$=".webp"]')).to_be_visible();self.assertIsNone(tile.get_attribute('aria-pressed'))
             show(p,'music');p.get_by_role('button',name='Ripple',exact=True).hover();expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(1)
+            check_order('#control-effect', 12)
             starts=[]
             def start(route):
                 starts.append(route.request.post_data_json);route.fulfill(json={'ok':True,'modeAckVerified':True,'preset':'ripple'})
             p.route('**/api/studio/modes/start',start)
             chosen=p.get_by_role('button',name='Ripple',exact=True);chosen.click();p.mouse.move(0,0)
-            expect(chosen.locator('img')).to_have_attribute('src','preset-previews/ripple.webp');chosen.locator('img').evaluate('i=>i.decode()')
-            other=p.get_by_role('button',name='Glow',exact=True);other.hover();expect(chosen.locator('img')).to_have_attribute('src','preset-previews/ripple.png')
-            p.mouse.move(0,0);expect(chosen.locator('img')).to_have_attribute('src','preset-previews/ripple.webp')
-            p.emulate_media(reduced_motion='reduce');expect(chosen.locator('img')).to_have_attribute('src','preset-previews/ripple.png')
+            expect(p.locator('#power-status')).to_have_text('Ripple command acknowledged.')
+            expect(chosen.locator('img')).to_have_attribute('src','preset-previews/ripple.png')
+            expect(p.locator('#control-effect').locator('button[aria-pressed], .preset-check')).to_have_count(0)
+            other=p.get_by_role('button',name='Glow',exact=True);other.hover()
+            expect(other.locator('img')).to_have_attribute('src','preset-previews/glow.webp')
+            expect(chosen.locator('img')).to_have_attribute('src','preset-previews/ripple.png')
+            p.mouse.move(0,0);expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(0)
+            p.emulate_media(reduced_motion='reduce');other.hover();expect(other.locator('img')).to_have_attribute('src','preset-previews/glow.png')
             self.assertEqual([body['preset'] for body in starts],['ripple']);p.unroute('**/api/studio/modes/start');p.emulate_media(reduced_motion='no-preference')
-            show(p,'animation');p.get_by_role('button',name='virgo',exact=True).hover();expect(p.locator('#panel-animation [aria-pressed=true]')).to_have_count(0)
+            show(p,'animation');p.get_by_role('button',name='virgo',exact=True).hover();expect(p.locator('#panel-animation [aria-pressed]')).to_have_count(0)
             p.locator('#library-collection').select_option('originals');p.get_by_role('button',name='Spiral Comet',exact=True).hover()
-            expect(p.locator('#panel-animation [aria-pressed=true]')).to_have_count(0);p.unroute(shell.URL)
+            check_order('#originals-library', 8)
+            expect(p.locator('#panel-animation [aria-pressed]')).to_have_count(0);p.unroute(shell.URL)
         self.assertTrue(probes);self.assertTrue(all(x=={'ip':device['ipAddress'],'timeoutMs':3000} for x in probes))
 
     def test_unavailable_keyboard_activation_is_inert(self):
         p=self.page;show(p,'clock');a=p.get_by_role('button',name='Lifting',exact=True);b=p.get_by_role('button',name='Motion',exact=True)
         a.focus();p.keyboard.press('Tab');expect(b).to_be_focused();expect(b).to_be_disabled();expect(b.locator('.preset-art img[src$=".webp"]')).to_be_visible()
         p.keyboard.press('Enter');p.keyboard.press('Space');b.click(force=True)
-        expect(b).to_have_attribute('aria-pressed','false');expect(p.get_by_role('button',name='Digital',exact=True)).to_have_attribute('aria-pressed','true')
+        expect(p.locator('#control-face').locator('button[aria-pressed], .preset-check')).to_have_count(0)
 
     def test_every_catalog_card_uses_its_own_media(self):
         p=self.page;show(p,'animation');moving=p.locator('.factory-card img[src*="-excerpt.webp"], .factory-card img[src$="/motion.webp"]')
@@ -122,7 +139,7 @@ class Preview(unittest.TestCase):
                 if collection=='factory':
                     name=row['name'];path=('factory-pack/'+row['motion']+'?v='+row['motionSha256']) if row.get('motion') else None
                 else:name=row['title'];path=f"originals/{row['slug']}/motion.webp"
-                tile=p.get_by_role('button',name=name,exact=True);tile.hover();expect(tile).to_have_attribute('aria-pressed','false')
+                tile=p.get_by_role('button',name=name,exact=True);tile.hover();self.assertIsNone(tile.get_attribute('aria-pressed'))
                 if path:
                     expect(tile.locator('img')).to_have_attribute('src',path);expect(moving).to_have_count(1)
                     tile.locator('img').evaluate('i=>i.decode()')
@@ -135,25 +152,35 @@ class Preview(unittest.TestCase):
                     else:expect(tile).to_contain_text('Preview unavailable')
             p.mouse.move(0,0);expect(moving).to_have_count(0)
 
-    def test_selected_gallery_restoration_failure_and_reduced_motion(self):
+    def test_gallery_motion_ends_on_leave_or_blur_even_after_activation(self):
         p=self.page;show(p,'animation');tile=lambda name:p.get_by_role('button',name=name,exact=True)
-        a,b=tile('3D NET'),tile('New Year Fireworks');clip=re.compile('excerpt');a.click();expect(a).to_have_attribute('aria-pressed','true')
+        a,b=tile('3D NET'),tile('New Year Fireworks');clip=re.compile('excerpt')
+        motion=p.locator('#panel-animation img[src*="-excerpt.webp"], #panel-animation img[src$="/motion.webp"]')
+        def appearance(card):
+            return card.evaluate('e=>{const s=getComputedStyle(e);return [s.borderColor,s.boxShadow,s.backgroundColor]}')
+        idle=appearance(a)
+        a.click();expect(a.locator('img')).to_have_attribute('src',clip)
         b.hover();expect(b.locator('img')).to_have_attribute('src',clip);expect(a.locator('img')).not_to_have_attribute('src',clip)
-        p.mouse.move(0,0);expect(a.locator('img')).to_have_attribute('src',clip)
+        p.mouse.move(0,0);expect(motion).to_have_count(0)
+        self.assertEqual(appearance(a),idle)
         p.keyboard.press('Tab');b.focus();expect(b.locator('img')).to_have_attribute('src',clip)
         p.emulate_media(reduced_motion='reduce');expect(p.locator('img[src*="excerpt"]')).to_have_count(0)
         before=snap(b.locator('img'));p.wait_for_timeout(250);self.assertIsNone(ImageChops.difference(before,snap(b.locator('img'))).getbbox())
         p.emulate_media(reduced_motion='no-preference');expect(b.locator('img')).to_have_attribute('src',clip)
-        p.locator('#library-collection').focus();expect(a.locator('img')).to_have_attribute('src',clip)
+        b.press('Enter');expect(b.locator('img')).to_have_attribute('src',clip)
+        p.locator('#library-collection').focus();expect(motion).to_have_count(0)
         p.route('**/94-excerpt.webp*',lambda r:r.fulfill(status=404));v=tile('virgo');v.hover();expect(v.locator('img')).to_have_attribute('src',re.compile(r'/94\.webp'))
-        expect(a.locator('img')).to_have_attribute('src',clip)
+        expect(motion).to_have_count(0)
         p.mouse.move(0,0);p.locator('#factory-category').select_option(label='Weather');expect(p.locator('img[src*="excerpt"]')).to_have_count(0)
-        p.locator('#factory-category').select_option('');expect(a.locator('img')).to_have_attribute('src',clip)
+        p.locator('#factory-category').select_option('');expect(motion).to_have_count(0)
         p.locator('#library-collection').select_option('originals');expect(p.locator('img[src*="excerpt"]')).to_have_count(0)
-        c,d=tile('Spiral Comet'),tile('Prism Tide');c.click();d.hover();expect(c.locator('img')).to_have_attribute('src','originals/spiral-comet/poster.webp')
-        p.mouse.move(0,0);expect(c.locator('img')).to_have_attribute('src','originals/spiral-comet/motion.webp');expect(d).to_have_attribute('aria-pressed','false')
+        c,d=tile('Spiral Comet'),tile('Prism Tide');idle=appearance(c)
+        c.click();d.hover();expect(c.locator('img')).to_have_attribute('src','originals/spiral-comet/poster.webp')
+        expect(d.locator('img')).to_have_attribute('src','originals/prism-tide/motion.webp')
+        p.mouse.move(0,0);expect(motion).to_have_count(0)
+        self.assertEqual(appearance(c),idle)
 
-    def test_touch_no_hover_and_standalone_android_unchanged(self):
+    def test_touch_selects_only_in_android_not_mobile_web(self):
         for android in [False,True]:
             ctx=self.browser.new_context(has_touch=True,is_mobile=True,viewport={'width':390,'height':844},service_workers='block')
             self.addCleanup(ctx.close);p=ctx.new_page();p.on('pageerror',lambda e:self.errors.append(str(e)))
@@ -170,18 +197,44 @@ class Preview(unittest.TestCase):
                 ctx.route('**/*',intercept);p.add_init_script("localStorage.setItem('android.prefsImported.v1','1'); window.nativeWrites=[];window.AndroidStudio={modeCatalog:()=>'[\"analog\"]',leaveSettings(){},request:(...args)=>nativeWrites.push(args)}")
                 p.goto(base+'studio.html#clock')
             else:ctx.route('**/*',self.route);p.goto(shell.URL+'#clock')
-            c=p.get_by_role('button',name='Analog',exact=True);expect(c).to_be_disabled();c.tap(force=True);expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(0)
+            c=p.get_by_role('button',name='Analog',exact=True)
             if android:
-                self.assertTrue(c.evaluate('b=>b.disabled'));expect(c.locator('img')).to_have_attribute('src','preset-previews/analog.png');c.locator('img').evaluate('i=>i.decode()')
-                c.dispatch_event('pointerenter',{'pointerType':'mouse'});expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(0)
-            show(p,'animation');p.locator('#library-collection').select_option('originals');tile=p.get_by_role('button',name='Magnetic Sand',exact=True)
-            tile.dispatch_event('pointerenter',{'pointerType':'touch'});expect(tile.locator('img')).to_have_attribute('src','originals/magnetic-sand/poster.webp')
-            tile.tap();expect(tile).to_have_attribute('aria-pressed','true');expect(tile.locator('img')).to_have_attribute('src','originals/magnetic-sand/motion.webp')
-            if android:
-                expect(p.locator('#power-status')).to_contain_text('No verified device. Nothing sent.');self.assertEqual(p.evaluate('nativeWrites'),[])
-                p.keyboard.press('Tab');expect(tile.locator('img')).to_have_attribute('src','originals/magnetic-sand/motion.webp')
+                expect(c).to_be_enabled()
+                c.dispatch_event('pointerenter',{'pointerType':'mouse'})
+                expect(c.locator('img')).to_have_attribute('src','preset-previews/analog.png')
+                c.tap();expect(c.locator('img')).to_have_attribute('src','preset-previews/analog.webp')
+                c.locator('img').evaluate('i=>i.decode()')
+                p.evaluate("window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('focus'))")
+                expect(c.locator('img')).to_have_attribute('src','preset-previews/analog.png')
+                c.tap();expect(p.locator('[data-previewing]')).to_have_count(1)
+            else:
+                expect(c).to_be_disabled();c.tap(force=True)
+                expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(0)
+            show(p,'animation')
+            expect(p.locator('[data-previewing]')).to_have_count(0)
+            factory=next(r for r in shell.catalog('factory-pack') if r['name']=='virgo')
+            for collection,name,poster in [('factory','virgo','factory-pack/'+factory['poster']+'?v='+factory['posterSha256']),
+                                           ('originals','Magnetic Sand','originals/magnetic-sand/poster.webp')]:
+                with self.subTest(android=android,collection=collection):
+                    p.locator('#library-collection').select_option(collection);tile=p.get_by_role('button',name=name,exact=True)
+                    tile.scroll_into_view_if_needed()
+                    tile.dispatch_event('pointerenter',{'pointerType':'touch'});expect(tile.locator('img')).to_have_attribute('src',poster)
+                    tile.tap();expect(p.locator('#power-status')).to_contain_text('Nothing sent')
+                    motion=('factory-pack/'+factory['motion']+'?v='+factory['motionSha256'] if collection=='factory' else 'originals/magnetic-sand/motion.webp')
+                    expect(tile.locator('img')).to_have_attribute('src',motion if android else poster)
+                    self.assertIsNone(tile.get_attribute('aria-pressed'))
+                    if android:
+                        tile.locator('img').evaluate('i=>i.decode()')
+                        expect(p.locator('[data-previewing]')).to_have_count(1)
+                        if collection=='originals':
+                            self.moving_pixels(tile,'Android-Magnetic-Sand')
+                            p.emulate_media(reduced_motion='reduce');expect(tile.locator('img')).to_have_attribute('src',poster)
+                            tile.tap();p.emulate_media(reduced_motion='no-preference')
+                            expect(p.locator('[data-previewing]')).to_have_count(0)
+                    if android:  # Startup Logs reads interfaces; browsing must add no calls.
+                        self.assertEqual(p.evaluate('nativeWrites.map(([,op,body])=>[op,body])'), [['interfaces','{}']])
 
-    def test_android_touch_selects_motion_and_issues_one_authorized_start(self):
+    def test_android_tap_animates_and_sends_once_per_preset(self):
         import json
         base='https://offline.lumatess.invalid/'
         ctx=self.browser.new_context(has_touch=True,is_mobile=True,viewport={'width':390,'height':844},service_workers='block');self.addCleanup(ctx.close)
@@ -207,10 +260,14 @@ class Preview(unittest.TestCase):
             for slug in slugs:
                 b=p.locator(f'#panel-{kind} button[value="{slug}"]');img=b.locator('img')
                 expect(img).to_have_attribute('src',f'preset-previews/{slug}.png');img.evaluate('i=>i.decode()')
-                b.tap();expect(b).to_have_attribute('aria-pressed','true');expect(img).to_have_attribute('src',f'preset-previews/{slug}.webp');img.evaluate('i=>i.decode()')
+                name=b.locator('.preset-caption strong').inner_text()
+                b.tap();expect(p.locator('#header-status #power-status')).to_have_text(f'{name} command acknowledged.')
+                expect(p.locator('#selection-mode')).to_be_empty()
+                expect(p.locator(f'#panel-{kind}').locator('.preset-picker button[aria-pressed], .preset-check')).to_have_count(0)
+                expect(img).to_have_attribute('src',f'preset-previews/{slug}.webp')
+                img.evaluate('i=>i.decode()')
                 expect(p.locator('.preset-art img[src$=".webp"]')).to_have_count(1)
-                p.emulate_media(reduced_motion='reduce');expect(img).to_have_attribute('src',f'preset-previews/{slug}.png')
-                p.emulate_media(reduced_motion='no-preference');expect(img).to_have_attribute('src',f'preset-previews/{slug}.webp')
+                if slug=='illusion':self.moving_pixels(b,'Android-Illusion')
         calls=p.evaluate('nativeCalls');self.assertEqual([b['preset'] for op,b in calls if op=='studio/modes/start'],shell.MODES)
         self.assertTrue(all(b['selection']=='fixture-proof' and b['ip']=='192.0.2.17' for op,b in calls if op=='studio/modes/start'))
         self.assertFalse(set(op for op,_ in calls)-{'probe','interfaces','studio/modes/start'})

@@ -1,7 +1,30 @@
 import {access,readFile,readdir} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {win32} from 'node:path';
 const exec=promisify(execFile);
+
+// This is a hardware hint, not sender eligibility. Include disconnected and
+// hidden physical adapters; never ask for a profile, association, address or route.
+export async function readWindowsWifiPresence({platform=process.platform,systemRoot=process.env.SystemRoot,run=exec}={}) {
+  if(platform!=='win32' || !systemRoot || !win32.isAbsolute(systemRoot))return;
+  const system32=win32.join(systemRoot,'System32');
+  const ps=win32.join(system32,'WindowsPowerShell','v1.0');
+  const env={SystemRoot:systemRoot,WINDIR:systemRoot,PATH:system32,PSModulePath:win32.join(ps,'Modules')};
+  const cmd=`$ErrorActionPreference='Stop'
+    $rows = @(Get-NetAdapter -Physical -IncludeHidden -ErrorAction Stop | Select-Object InterfaceType,NdisPhysicalMedium)
+    ConvertTo-Json -Compress -InputObject $rows`;
+  const {stdout,stderr}=await run(win32.join(ps,'powershell.exe'),['-NoProfile','-NonInteractive','-Command',cmd],
+    {env,windowsHide:true,timeout:3000,maxBuffer:16384});
+  if(stderr)return;
+  const rows=JSON.parse(stdout);
+  if(!Array.isArray(rows) || !rows.length)return;
+  // IEEE 802.11, or the Wireless LAN / Native 802.11 NDIS physical media.
+  if(rows.some(r=>r?.InterfaceType===71 || [1,9].includes(r?.NdisPhysicalMedium)))return true;
+  // IF_TYPE_ETHERNET_CSMACD alone can also describe a wireless adapter.
+  if(rows.every(r=>r?.InterfaceType===6 && r.NdisPhysicalMedium===14))return false;
+}
+
 // Include the Windows host vNIC, not the unnumbered physical port beneath it.
 // A virtual Ethernet type alone is insufficient: VPN TAP and isolated NATs also use it.
 export function windowsAdapterKinds(inventory) {

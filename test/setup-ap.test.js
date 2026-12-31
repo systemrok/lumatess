@@ -19,6 +19,7 @@ test('diagnostic uses only the exact, unambiguous AP WLAN binding', async () => 
 // The only transport here is in-memory. All example credentials are synthetic.
 import { EventEmitter } from 'node:events';
 const report = Buffer.from('700843756265000211223344550a01022a0d0a','hex');
+const candidate = {ip:'10.1.2.42',mac:'02:11:22:33:44:55',name:'Cube'};
 const start = Buffer.from('700748c3b46d6500666978747572652100c0a801170d0a','hex');
 const fin = Buffer.from('70090d0a','hex');
 function harness({onWrite, inspect, wait = 100, purpleMs = 60, drainMs = 30, finMs, onConnect, onListen} = {}) {
@@ -56,12 +57,27 @@ test('Android standard config: bind listener and both TCP connections to WLAN; f
     socket.emit('data', Buffer.from([0,0])); socket.emit('data', Buffer.from([13,10]));
     incoming([report.subarray(0,4),report.subarray(4)]);
   }});
-  assert.deepEqual(await h.run(), {ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'confirmed'});
+  assert.deepEqual(await h.run(), {...candidate,completion:'confirmed'});
   assert.deepEqual(h.writes,[start,fin]); assert.equal(h.connects.length,2);
   for (const opts of h.connects) assert.deepEqual([opts.host,opts.localAddress,opts.port], [wlan.gateway,wlan.address,9999]);
   assert.deepEqual([h.listens[0].host,h.listens[0].port], [wlan.address,9999]);
   assert.ok(h.closed() && h.sockets.every(s=>s.destroyed));
   assert.doesNotMatch(h.stages.join(' '),/fixture!|Hôme/);
+});
+
+test('AP emits metadata at each wire step without passing packet or password to diagnostics', async () => {
+  const events=[];
+  const h=harness({onWrite(s,n,incoming){s.emit('data',Buffer.from([0,0,13,10]));if(n===1)incoming([report]);}});
+  await h.run({onNetworkEvent:(...args)=>events.push(args)});
+  assert.deepEqual(events,[['credentials','send','attempt'],['credentials','receive','acknowledged'],
+    ['address-report','receive','reported'],['finish','send','attempt'],['finish','receive','received'],['finish','local','acknowledged']]);
+  const refused=[];
+  const bad=harness({onConnect(s){s.emit('error',Object.assign(Error('fixture!'),{code:'ECONNREFUSED'}));}});
+  await assert.rejects(bad.run({onNetworkEvent:(...args)=>refused.push(args)}));
+  assert.ok(refused.some(e=>e.includes('ECONNREFUSED')));
+  assert.ok(!JSON.stringify(refused).includes('fixture!'));
+  const silent=[];await harness({wait:8}).run({onNetworkEvent:(...args)=>silent.push(args)});
+  assert.ok(silent.some(e=>e.join(':')==='address-report:local:timeout'));
 });
 
 test('no or wrong FIN ACK leaves the candidate unconfirmed; FIN cancellation is not success', async () => {
@@ -72,7 +88,7 @@ test('no or wrong FIN ACK leaves the candidate unconfirmed; FIN cancellation is 
       else if(reply) s.emit('data',Buffer.from(reply));
     }});
     if(reply==='cancel') await assert.rejects(h.run(),cancelled);
-    else assert.deepEqual(await h.run(),{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'unconfirmed'});
+    else assert.deepEqual(await h.run(),{...candidate,completion:'unconfirmed'});
     assert.deepEqual(h.writes,[start,fin]);
   }
 });
@@ -83,7 +99,7 @@ test('late recheck cannot authorize a FIN outside the completion budget',async()
     if(++count===4) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,40);
     return [wlan];
   },onWrite(s,n,incoming){if(n===1) incoming([report]);}});
-  assert.deepEqual(await h.run(),{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'unconfirmed'});
+  assert.deepEqual(await h.run(),{...candidate,completion:'unconfirmed'});
   assert.deepEqual(h.writes,[start]);
 });
 
@@ -104,21 +120,25 @@ test('purple confirmation sends only FIN on a fresh bound socket, without waitin
   assert.ok(h.closed() && h.sockets.every(s=>s.destroyed));
 });
 
-test('late reports survive the click race, FIN write and post-ACK drain without a second FIN',async()=>{
-  for (const when of ['report-only','together','during-fin','after-ack']) {
+test('reports can win the click race but cannot introduce a target during FIN or post-ACK drain',async()=>{
+  for (const when of ['report-only','together','during-fin','after-ack','duplicate-after-ack']) {
     const click=Promise.withResolvers(); let push;
     const h=harness({wait:15,onWrite(s,n,incoming){
       if (n===1) {push=()=>incoming([report]);return;}
       if (when==='during-fin') push();
       s.emit('data',Buffer.from([0,0,13,10]));
-      if (when==='after-ack') setImmediate(push);
+      if (when==='after-ack' || when==='duplicate-after-ack') setImmediate(push);
     }});
     const result=await h.run({purple:click.promise,onAwaitPurple(){
       if (when!=='report-only') click.resolve(true);
-      if (when==='together' || when==='report-only') push();
+      if (when==='together' || when==='report-only' || when==='duplicate-after-ack') push();
     }});
-    assert.deepEqual(result,{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'confirmed',finishAttempted:true},when);
+    // A FIN ACK confirms the write, not a first identity seen after FIN was sealed.
+    const lateFirst = when==='during-fin' || when==='after-ack';
+    assert.deepEqual(result,{...(lateFirst ? {ip:null,incompleteReport:true} : candidate),
+      completion:'confirmed',finishAttempted:true},when);
     assert.deepEqual(h.writes,[start,fin],when);
+    assert.ok(h.closed() && h.sockets.every(s=>s.destroyed),when);
   }
 });
 
@@ -158,7 +178,7 @@ test('new path distinguishes pre-write refusal from a write without an ACK, with
     });
     let notices=0;const attempted=['write-throws','bad-ack'].includes(event);
     const r=await h.run({purple:Promise.resolve(true),onAPBinding:id=>ids.push(id),onAwaitPurple:()=>{notices++;}});
-    assert.deepEqual(r,{...(hasReport?{ip:'10.1.2.42',mac:'02:11:22:33:44:55'}:{ip:null}),
+    assert.deepEqual(r,{...(hasReport?candidate:{ip:null}),
       completion:attempted?'unconfirmed':'not-sent',finishAttempted:attempted},event);
     assert.deepEqual(ids,[wlan.id]);assert.equal(notices,hasReport?0:1);assert.equal(connections,2);
     assert.deepEqual(refusedWrites,event==='write-throws'?[fin]:[]);assert.deepEqual(h.writes,event==='bad-ack'?[start,fin]:[start]);
@@ -180,7 +200,7 @@ test('cancellation wins at prompt, final binding check, or ACK; no writes resume
 test('a rejected click cannot mask a later valid callback',async()=>{
   let push;const h=harness({wait:12,onWrite(s,n,incoming){if(n===1)push=()=>incoming([report]);else s.emit('data',Buffer.from([0,0,13,10]));}});
   const r=await h.run({purple:Promise.reject(Error('private')),onAwaitPurple(){setImmediate(push);}});
-  assert.deepEqual(r,{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'confirmed',finishAttempted:true});
+  assert.deepEqual(r,{...candidate,completion:'confirmed',finishAttempted:true});
   assert.deepEqual(h.writes,[start,fin]);
 });
 
@@ -276,42 +296,67 @@ test('an unexpected onStage exception cannot disclose or send credentials', asyn
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 test('Windows snapshot subprocess gets a fixed query and no inherited secret environment', {skip:process.platform!=='win32'}, async () => {
-  let calls = 0;
+  const calls = [];
   const api = createAPBackend({ runFile(exe, args, options, callback) {
-    calls++; assert.match(exe,/powershell\.exe$/i); assert.equal(args[0],'-NoProfile');
-    assert.ok(options.timeout > 0 && options.timeout < 10000);
-    assert.ok(options.env && Object.keys(options.env).every(k=>['SystemRoot','WINDIR','SystemDrive','TEMP','TMP','ProgramFiles','ProgramFiles(x86)','ProgramW6432','LOCALAPPDATA','USERPROFILE','PATH','PSModulePath'].includes(k)));
-    assert.doesNotMatch(args.join(' '),/Hôme|fixture!/);
+    calls.push({exe,args,options});
     callback(null, JSON.stringify([wlan]));
-  }, makeServer: () => {throw new Error('offline stop');} });
+  }, makeServer: () => {throw new Error('offline stop');}, makeSocket: assert.fail });
   // Do not run a real inventory if the test seam has not been implemented.
   assert.match(readFileSync(new URL('../app/src/setup-ap.js',import.meta.url),'utf8'),/runFile\s*=\s*execFile/);
   assert.deepEqual(await api.checkAP(), {ready:true});
   await assert.rejects(api.runAP({ssid:'Hôme',password:'fixture!'}),safeFailure);
-  assert.equal(calls,2);
+  // Assert outside runFile: the backend deliberately sanitizes subprocess errors.
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].args,calls[1].args);
+  for (const {exe,args,options} of calls) {
+    assert.match(exe,/powershell\.exe$/i);
+    assert.deepEqual(args.slice(0,3),['-NoProfile','-NonInteractive','-Command']);
+    assert.equal(options.timeout,12000);
+    assert.equal(options.maxBuffer,16384);
+    assert.ok(Object.keys(options.env).every(k=>['SystemRoot','WINDIR','SystemDrive','TEMP','TMP','ProgramFiles','ProgramFiles(x86)','ProgramW6432','LOCALAPPDATA','USERPROFILE','PATH','PSModulePath','LUMATESS_WLAN_SOURCE'].includes(k)));
+    assert.equal(options.env.LUMATESS_WLAN_SOURCE,fileURLToPath(new URL('../app/src/setup-wlan.cs',import.meta.url)));
+    assert.doesNotMatch(args.join(' '),/Hôme|fixture!/);
+  }
 });
 
 test('PowerShell joins the WLAN GUID, IPv4 source, on-link route and gateway (offline)', {skip:process.platform!=='win32'}, () => {
   const source = readFileSync(new URL('../app/src/setup-ap.js',import.meta.url),'utf8');
   const script = source.match(/const inventoryScript = `([\s\S]*?)`;/)[1];
-  // Fail closed if the implementation introduces any new cmdlet or WinRT lookup.
-  const cmds = [...new Set(script.match(/\b[A-Za-z]+-[A-Za-z]+\b/g))].sort();
-  assert.deepEqual(cmds,['ConvertTo-Json','Find-NetRoute','ForEach-Object','Get-NetAdapter','Get-NetIPAddress','Get-NetIPConfiguration','Select-Object','Tittle-AP','Where-Object'].sort());
-  const body = script.replace(/^\$network = .*$/m,'').replace('$network::GetConnectionProfiles()', '@($profileFixture)');
-  assert.doesNotMatch(body,/WindowsRuntime|\$network::|GetConnectionProfiles/);
+  // Replace the exact native lookup before checking the executable command list.
+  // Never compile the helper or consult a real station, even if the environment is set.
+  const nativeLookup = /Add-Type -LiteralPath \$env:LUMATESS_WLAN_SOURCE\r?\n\s*\$snapshot = \[LumatessWlan\]::Inspect\(\)/;
+  assert.match(script,nativeLookup);
+  const body = script.replace(nativeLookup,'$snapshot = $snapshotFixture')
+    .replace(/^\$network = .*$/m,'').replace('$network::GetConnectionProfiles()', '@($profileFixture)');
+  assert.doesNotMatch(body,/WindowsRuntime|\$network::|GetConnectionProfiles|Add-Type|LumatessWlan|LUMATESS_WLAN_SOURCE/i);
+  const cmds = [...new Set(body.match(/\b[A-Za-z]+-[A-Za-z]+\b/g))].sort();
+  assert.deepEqual(cmds,['ConvertTo-Json','Find-NetRoute','ForEach-Object','Get-NetAdapter','Get-NetIPAddress','Get-NetRoute','Select-Object','Tittle-AP','Where-Object'].sort());
   const mocks = `
     $ErrorActionPreference='Stop'
     $g=[guid]'01234567-89ab-cdef-0123-456789abcdef'
     $w=[pscustomobject]@{}; $w | Add-Member ScriptMethod GetConnectedSsid {return 'Tittle-AP'}
     $profileFixture=[pscustomobject]@{IsWlanConnectionProfile=$true;WlanConnectionProfileDetails=$w;NetworkAdapter=[pscustomobject]@{NetworkAdapterId=$g}}
     $profileFixture | Add-Member ScriptMethod GetNetworkConnectivityLevel {return 'LocalAccess'}
-    function Get-NetAdapter { [pscustomobject]@{InterfaceGuid=$g.ToString('B');Status='Up';ifIndex=7} }
+    function Get-NetAdapter { [pscustomobject]@{InterfaceGuid=$g.ToString('B');Status='Up';ifIndex=7;Name='Fixture WLAN'} }
     function Get-NetIPAddress { param($InterfaceIndex,$AddressFamily,$IPAddress); if($InterfaceIndex -ne 7 -and $IPAddress -ne '192.168.1.23'){throw 'bad interface'}; [pscustomobject]@{AddressState='Preferred';IPAddress='192.168.1.23';PrefixLength=24;SkipAsSource=$false} }
-    function Get-NetIPConfiguration {param($InterfaceIndex); if($InterfaceIndex -ne 7){throw 'bad interface'}; [pscustomobject]@{IPv4DefaultGateway=[pscustomobject]@{NextHop='192.168.1.1'}} }
+    function Get-NetRoute {param($InterfaceIndex,$AddressFamily,$DestinationPrefix,$PolicyStore); if($InterfaceIndex -ne 7 -or $AddressFamily -ne 'IPv4' -or $DestinationPrefix -ne '0.0.0.0/0' -or $PolicyStore -ne 'ActiveStore'){throw 'bad route scope'}; [pscustomobject]@{NextHop='192.168.1.1'} }
     function Find-NetRoute {param($RemoteIPAddress,$LocalIPAddress); if($RemoteIPAddress -ne '192.168.1.1' -or $LocalIPAddress -ne '192.168.1.23'){throw 'wrong route'}; [pscustomobject]@{NextHop='0.0.0.0';InterfaceIndex=7} }
   `;
+  const bssid='02:00:00:aa:bb:44';
+  const snapshots = `
+    $station=[pscustomobject]@{interface='Fixture WLAN';localIp='192.168.1.23';ssid64='${Buffer.from(wlan.ssid).toString('base64')}';bssid='${bssid}'}
+    $other=[pscustomobject]@{interface='Other';localIp=$station.localIp;ssid64=$station.ssid64;bssid='02:00:00:aa:bb:66'}
+    foreach ($snapshotFixture in @(
+      [pscustomobject]@{rows=@($other,$station)}
+      [pscustomobject]@{rows=@($other)}
+      [pscustomobject]@{rows=@($station,$station)}
+    )) { ${body} }
+  `;
   const ps = path.win32.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const output = execFileSync(ps,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(mocks+body,'utf16le').toString('base64')],{encoding:'utf8',timeout:12000,windowsHide:true,stdio:['ignore','pipe','pipe']});
-  assert.deepEqual(JSON.parse(output),[{...wlan, id:'01234567-89ab-cdef-0123-456789abcdef'}]);
+  const output = execFileSync(ps,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(mocks+snapshots,'utf16le').toString('base64')],{encoding:'utf8',timeout:12000,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const expected={...wlan,id:'01234567-89ab-cdef-0123-456789abcdef'};
+  assert.deepEqual(output.trim().split(/\r?\n/).map(line=>JSON.parse(line)),
+    [[{...expected,bssid}],[{...expected,bssid:null}],[{...expected,bssid:null}]]);
 });

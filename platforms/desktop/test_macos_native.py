@@ -1,5 +1,5 @@
 """Exercise a supplied Universal ZIP on a Mac without a device or provider."""
-import hashlib, json, platform, socket, subprocess, sys, tempfile, time, urllib.request
+import hashlib, json, platform, socket, subprocess, sys, tempfile, time, urllib.request, uuid
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -11,12 +11,30 @@ def check_animation(page,app):
     catalogs=[json.loads((resources/name/'manifest.json').read_bytes())['animations'] for name in ('factory-pack','originals')]
     check_native_animation(page,*catalogs)
 
+def fresh_operation(body,expected,seen):
+    """Match the synthetic request exactly, except for a unique native UUIDv4."""
+    if not isinstance(body,dict) or set(body)!=set(expected)|{'operation'}:
+        return False
+    if any(type(body[k]) is not type(v) or body[k]!=v for k,v in expected.items()):
+        return False
+    ticket=body['operation']
+    if not isinstance(ticket,str) or len(ticket)!=36 or ticket in seen:
+        return False
+    try:
+        parsed=uuid.UUID(ticket)
+    except ValueError:
+        return False
+    if parsed.version!=4 or str(parsed)!=ticket:
+        return False
+    seen.add(ticket)
+    return True
+
 def check_mac_setup(page):
     """Real desktop capabilities; all adapter data and both sends are synthetic."""
     from urllib.parse import urlsplit
     origin=urlsplit(page.url)
     assert origin.scheme=='http' and origin.hostname=='127.0.0.1'
-    choice='7'*64; candidate='192.0.2.23'; blocked=[]; posts=[]; senders=[]; consent=[]
+    choice='7'*64; candidate='192.0.2.23'; blocked=[]; posts=[]; senders=[]; consent=[]; tickets=set()
     payload={'choice':choice,'ssid':'Edited fixture','bssid':'02:00:00:ab:cd:ef',
              'method':'smart','password':'fixture-only','confirmed':True}
     def guard(route):
@@ -30,18 +48,18 @@ def check_mac_setup(page):
                     return route.continue_()
             if req.method=='POST' and u.path=='/api/setup/mac-wifi-autofill' and req.post_data_json=={}:
                 consent.append(u.path);return route.fulfill(json={'state':'denied'})
-            if req.method=='POST' and u.path=='/api/setup/start' and req.post_data_json==payload and len(posts)<2:
+            if req.method=='POST' and u.path=='/api/setup/start' and len(posts)<2 and fresh_operation(req.post_data_json,payload,tickets):
                 posts.append(u.path)
                 return route.fulfill(status=202,json={'id':'mac-qa','state':state,'ip':candidate})
         blocked.append((req.method,u.path));return route.abort()
     page.route('**/*',guard)
     try:
         capabilities=page.evaluate("async()=>{const r=await fetch('/api/setup/capabilities',{cache:'no-store'});if(!r.ok)throw Error(r.status);return r.json()}")
-        assert capabilities=={'enabled':True,'methods':['ap','smart'],'host':'mac','macWifiAutofill':True},capabilities
+        assert capabilities=={'enabled':True,'methods':['ap','smart'],'host':'mac','macWifiAutofill':True,'networkLog':True},capabilities
         exercise_header(page)  # Fixture routes are installed before the saved-device launch.
         check_platform_help(page,'macOS help')
         page.get_by_role('tab',name='Settings',exact=True).click()
-        dialog=page.get_by_role('dialog'); launch=page.get_by_role('button',name='Set up a Tittle',exact=True)
+        dialog=page.get_by_role('dialog'); launch=page.get_by_role('button',name='Set up a new Tittle',exact=True)
         btn=lambda name:dialog.get_by_role('button',name=name,exact=True)
         def open_picker():
             launch.click();expect(btn('AP setup (requires wifi)')).to_be_visible()
@@ -54,8 +72,8 @@ def check_mac_setup(page):
         open_picker();expect(btn('Retry')).to_be_visible();expect(btn('Continue')).to_be_disabled()
         expect(dialog.get_by_role('status')).to_contain_text('or use AP setup');btn('Cancel').click()
         for idx,(state,label,name,radio) in enumerate([
-                ('completed','Tittle joined Wi-Fi; setup complete.','Fixture Wi-Fi',''),
-                ('completion-unconfirmed','Tittle joined Wi-Fi; setup completion not confirmed.','','02:00:00:00:00:07')]):
+                ('completed','Tittle confirmed setup completion.','Fixture Wi-Fi',''),
+                ('completion-unconfirmed','Finish attempted. The Tittle did not confirm completion.','','02:00:00:00:00:07')]):
             senders[:]=[{'choice':choice,'interface':'Fixture Wi-Fi','localIp':'192.0.2.21','ssid':name,'bssid':radio,'bssidReason':None if radio else 'location-undecided'}]
             open_picker();expect(dialog.get_by_role('combobox')).to_have_value(choice);expect(dialog.locator('input')).to_have_count(0)
             btn('Continue').click()
@@ -65,6 +83,7 @@ def check_mac_setup(page):
             expect(dialog.get_by_text('Tittle address: '+candidate,exact=True)).to_be_visible();expect(dialog.locator('input')).to_have_count(0)
             btn('Done').click();expect(dialog).to_be_hidden();assert len(posts)==idx+1
         page.get_by_role('tab',name='Lamp',exact=True).click()
+        assert len(tickets)==len(posts)==2
         assert len(consent)==1,consent
         assert not blocked,blocked
         print('PASS: AP and Smart capabilities, AP association gate blocks fields until verified, blank/editable hints; two intercepted completion outcomes, zero forwarded writes',flush=True)
@@ -100,7 +119,7 @@ def test_zip(archive):
                 try:urllib.request.urlopen('http://127.0.0.1:45177/api/interfaces',timeout=4);raise AssertionError('unauthenticated client admitted')
                 except urllib.error.HTTPError as e:assert e.code==403
                 page.close();assert proc.wait(timeout=10)==0
-                print('PASS: native launch, Animation, 138 sorted Factory cards, Factory motion, 7 New motions, HTTP 403, clean exit',flush=True)
+                print('PASS: native launch, Animation, 138 sorted Factory cards, Factory motion, 8 New motions, HTTP 403, clean exit',flush=True)
         finally:
             if proc.poll() is None:proc.terminate();proc.wait(timeout=10)
 

@@ -33,7 +33,7 @@ def digest(p):
 
 def app_version(package):
     value=json.loads(package.read_text(encoding='utf8'))['version']
-    if not re.fullmatch(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:rc|beta)\.[1-9][0-9]*)?',value):
+    if not re.fullmatch(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*|-beta\.[1-9][0-9]*(?:\.(?:rc\.)?[1-9][0-9]*)?)?',value):
         raise ValueError('Invalid Lumatess release version')
     return value
 
@@ -58,15 +58,21 @@ def validate_native_inputs(manifest):
     require(all(manifest[k]==v for k,v in expected.items()),'Node-API header/license SHA-256 mismatch')
     require('app/'+WIFI_MODULE not in manifest,'unexpected staged Wi-Fi addon')
 
-def stage(dst):
-    from build_windows import ROOT,sources
+def write_icon(output):
     from PIL import Image
+    # Render Retina sizes from the full master, not the 256 px Windows icon.
+    with Image.open(Path(__file__).resolve().parents[1] / 'lumatess.png') as icon:
+        icon.save(output, format='ICNS')
+
+
+def stage(dst):
+    from build_windows import ROOT, sources, copy_runtime_source
+    version = app_version(ROOT/'package.json')
     dst.mkdir(parents=True,exist_ok=False); app=dst/'app'
     for target,source in stage_layout(sources()).items():
-        p=dst/target;p.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/source,p)
-    (app/'package.json').write_text(json.dumps(dict(name='lumatess',productName='Lumatess',version=app_version(ROOT/'package.json'),buildNumber=json.loads((ROOT/'package.json').read_bytes())['buildNumber'],type='module',main=MAC_ENTRY)),encoding='utf8')
-    with Image.open(ROOT/'platforms/desktop/lumatess.ico') as icon:
-        icon.convert('RGBA').save(dst/'lumatess.icns',format='ICNS')
+        p=dst/target;p.parent.mkdir(parents=True,exist_ok=True);copy_runtime_source(source, p, version)
+    (app/'package.json').write_text(json.dumps(dict(name='lumatess',productName='Lumatess',version=version,buildNumber=json.loads((ROOT/'package.json').read_bytes())['buildNumber'],type='module',main=MAC_ENTRY)),encoding='utf8')
+    write_icon(dst/'lumatess.icns')
     legal=(ROOT/'platforms/desktop/WINDOWS.md').read_text(encoding='utf8').split('## Licenses',1)[1].split('## Rebuild on Windows',1)[0]
     (dst/'README.txt').write_text((ROOT/'platforms/desktop/MAC.md').read_text(encoding='utf8')+'\n## Licenses'+legal,encoding='utf8')
     manifest={p.relative_to(dst).as_posix():digest(p) for p in dst.rglob('*') if p.is_file()}
@@ -88,6 +94,7 @@ def wifi_compile_command(stage,app):
             '-mmacosx-version-min=13.0','-fobjc-arc','-bundle','-undefined','dynamic_lookup',
             '-DNAPI_VERSION=8','-I',str(stage/'native/node-api'),str(stage/'native/mac-wifi.m'),
             '-framework','Foundation','-framework','CoreWLAN','-framework','CoreLocation',
+            '-framework','SystemConfiguration','-framework','IOKit',
             '-o',str(app/WIFI_IN_BUNDLE)]
 
 def signing_order(app,code,nested):
@@ -169,6 +176,8 @@ def build(stage,cache,out):
                 elif p.is_file():z.write(p,n)
         with zipfile.ZipFile(path) as z:
             require(z.testzip() is None,'bad ZIP');check_zip_members(z.namelist(),bundle)
+        from runpy import run_path
+        run_path(str(Path(__file__).resolve().parents[2]/'tools/distribution_policy.py'))['verify_download'](path, version)
         (out/'SHA256SUMS').write_text(digest(path)+'  '+path.name+'\n');print(len(code),'universal Mach-O files;', (out/'SHA256SUMS').read_text())
 
 if __name__=='__main__':

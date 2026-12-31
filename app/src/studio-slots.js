@@ -20,8 +20,24 @@ const validScene=r=>uuid(r.sceneId) && text(r.title,256) && digest(r.sha256) &&
 const key=r=>`${r.ip}:${r.id}`;
 // Stable per-title lanes; do not reorder or recycle the assignments. Additional banks
 // are only for conflicts observed in the trusted catalog, configuration or receipts.
-const originals=['magnetic-sand','spiral-comet','prism-tide','neon-relay','snow-globe-at-midnight',null,null,null, /* retired IDs: never reuse */ 'pocket-loom','lighthouse-keeper'];
+const originals=['magnetic-sand','spiral-comet','prism-tide','neon-relay','snow-globe-at-midnight',null,null,null, /* retired IDs: never reuse */ 'pocket-loom','lighthouse-keeper','droplight'];
 const originalBase=0x4c4f0001;
+export function originalSceneId(slug) {
+  // Content-independent v8 UUID, disjoint from editable v4 scenes.
+  const h=createHash('sha256').update('lumatess/originals/'+slug).digest('hex');
+  return `${h.slice(0,8)}-${h.slice(8,12)}-8${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;
+}
+// The digest on an unverified row describes the request, NOT the stored bytes.
+// Only automatic Original lanes can be reserved this way; never a user slot.
+function automaticOriginal(r) {
+  const offset=r.id-originalBase;
+  const slug=originals[offset%256];
+  return offset>=0 && offset<256*256 && !!slug && r.baseVersion===0 &&
+    r.sceneId===originalSceneId(slug) && r.revision===r.sha256;
+}
+function pendingError() {
+  fail(409,'slot_pending','A previous transfer is unresolved. Save the logs, quit Lumatess and request an offline receipt check. Do not retry or clear app data.');
+}
 function originalSlot(slug,request,macAddress,slots,legacy,factory,entries){
   const lane=typeof slug==='string'?originals.indexOf(slug):-1,{ip,sceneId,title}=request;
   if(lane<0 || !validMac(macAddress)) fail(409,'cube_identity','Cannot identify this Tittle. Nothing sent. Open Settings → Probe and select.');
@@ -68,7 +84,7 @@ function authority(pool,rawLegacy,factoryRows,entries) {
   }
   return slots;
 }
-function selectSlot({slots,entries,request,secret}) {
+function selectSlot({slots,entries,request,secret,published,cacheable=()=>false}) {
   const {ip,sceneId,title,sha256,revision,replacement}=request;
   const authorized=slots.filter(s=>s.ip===ip);
   for(const s of authorized) for(const r of entries) {
@@ -76,13 +92,17 @@ function selectSlot({slots,entries,request,secret}) {
        key(r)===key(s) && r.baseVersion!==s.version)
       fail(409,'authority_changed','Slot identity or version changed; reconcile before use.');
   }
-  if(entries.some(r=>r.ip===ip && r.state==='pending')) fail(409,'slot_pending','A previous selection may have changed this device. Reconcile offline.');
+  // An interrupted bundled transfer is history, not a live lock. Only a new
+  // explicit selection can elicit a request to start again at packet zero.
+  if(entries.some(r=>r.ip===ip && r.state==='pending' && !cacheable(r))) pendingError();
+  if(entries.some(r=>r.ip===ip && r.state==='unverified' && r.sceneId===sceneId && !cacheable(r)))
+    fail(409,'unverified_slot','This animation is reserved because its stored copy could not be verified. Choose a different animation.');
   const candidates=authorized.map(slot=>({slot,old:entries.find(r=>key(r)===key(slot))}));
   const owner=entries.find(r=>r.ip===ip && r.sceneId===sceneId);
   const own=candidates.find(c=>c.old && c.old===owner);
   if(owner && !own) fail(409,'authority_changed','This scene’s managed slot is no longer approved.');
   const free=candidates.find(c=>!c.old && c.slot.available && c.slot.version<255);
-  const options=candidates.filter(c=>(c.old?.version??c.slot.version)<255 && (c.old || !c.slot.available));
+  const options=candidates.filter(c=>c.old?.state!=='unverified' && (c.old?.version??c.slot.version)<255 && (c.old || !c.slot.available));
   const ttl=5*60*1000;
   const token=(c,expires)=>expires+'.'+createHmac('sha256',secret)
     .update(JSON.stringify([ip,sceneId,title,sha256,revision,c.slot,c.old??null,expires])).digest('base64url');
@@ -103,24 +123,30 @@ function selectSlot({slots,entries,request,secret}) {
     fail(409,'replacement_required','Choose which named slot to replace.',{choices});
   }
   if(!pick) fail(409,'scene_unbound','No approved slot is available on this device.');
-  const {slot,old}=pick,known=Boolean(old && old.sceneId===sceneId && old.sha256===sha256 && old.state==='confirmed');
-  const version=(old?.version??slot.version)+(known?0:1);
+  const {slot,old}=pick;
+  const known=Boolean(old && old.sceneId===sceneId && old.sha256===sha256 && old.state==='confirmed' &&
+    (published===undefined || old.version===published));
+  const version=published ?? ((old?.version??slot.version)+(known?0:1));
+  const samePayload=old && cacheable(old) && old.sceneId===sceneId && old.sha256===sha256;
+  if(published!==undefined && (version<=slot.version || (old?.version===version && !known && !samePayload)))
+    fail(409,'authority_changed','This animation version conflicts with an existing record. Nothing sent.');
   if(version>255) fail(409,'version_exhausted','Slot version exhausted; no version wrap is allowed.');
   return {slot,known,version};
 }
 
-const storeError=()=>fail(503,'invalid_ledger','Slot ledger unavailable or inconsistent. Reconcile offline before use.');
+const storeError=()=>fail(503,'invalid_ledger','Lumatess could not validate the animation records. Save the logs, quit Lumatess and request a receipt check. Do not clear app data.');
 const conflict=()=>fail(409,'stale_plan','Slot state changed. Prepare a fresh plan.');
 const checksum=rows=>createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 const receiptFields=['ip','macAddress','id','baseVersion','version','sceneId','title','sha256','revision','operation','state'];
-function validateLedger(doc) {
+export function validateLedger(doc) {
   if(!fields(doc,['schema','entries','checksum']) || doc.schema!==1 || !Array.isArray(doc.entries) ||
     !doc.entries.length || doc.entries.length>4096 || checksum(doc.entries)!==doc.checksum) storeError();
   const ids=new Set(), owners=new Set(),operations=new Set(),ips=new Map(),pins=new Map();
   for(const r of doc.entries) {
     if(!fields(r,receiptFields) || !validIp(r.ip) || !validMac(r.macAddress) || !validId(r.id) || !validScene(r) ||
       !integer(r.baseVersion,0,254) || !integer(r.version,r.baseVersion+1,255) || !uuid(r.operation) ||
-      !['pending','confirmed'].includes(r.state) || ids.has(key(r)) || owners.has(`${r.ip}:${r.sceneId}`) ||
+      (!['pending','confirmed'].includes(r.state) && !(r.state==='unverified' && automaticOriginal(r))) ||
+      ids.has(key(r)) || owners.has(`${r.ip}:${r.sceneId}`) ||
       operations.has(r.operation) || pins.has(r.ip) && pins.get(r.ip)!==r.macAddress || ips.has(r.macAddress) && ips.get(r.macAddress)!==r.ip) storeError();
     ids.add(key(r));owners.add(`${r.ip}:${r.sceneId}`);operations.add(r.operation);pins.set(r.ip,r.macAddress);ips.set(r.macAddress,r.ip);
   }
@@ -131,8 +157,7 @@ async function flush(file,mode) {
 const flushDir=async d=>{if(process.platform!=='win32') await flush(d,'r');};
 // Local persistent filesystem, one Studio server/configuration per data directory.
 // All writers must honor the lock. Never remove/restore the ledger, bypass a
-// pending receipt, or reclaim a leftover lock online. Stop all writers and
-// reconcile the physical inventory before any operator recovery. A fresh data
+// managed-slot receipt, or reclaim a leftover lock online. A fresh data
 // directory cannot distinguish a lost ledger from a genuinely new installation.
 function ledger(dataDir) {
   const dir=path.join(dataDir,'studio-slots'),file=path.join(dir,'ledger.json');
@@ -174,16 +199,25 @@ export function createSlotManager(dataDir,options={}) {
   // A manager restart invalidates every outstanding choice without storing tokens.
   const secret=randomBytes(32),store=ledger(dataDir);
   const poolConfig=()=>options.pool===undefined?process.env.LUMATESS_STUDIO_SLOT_POOL:options.pool;
-  return {async checkLegacy(ip,factoryRows,legacyBindings) {
+  return {async confirmedOriginal(ip,mac,id,version) {
+    // Diagnostic read only: never resolve a neighbor or allocate a slot here.
+    if (!validIp(ip) || !validMac(mac) || !validId(id) || !integer(version,1,255)) return;
+    const {entries}=await store.load();
+    const hit=entries.find(r=>r.ip===ip && r.macAddress===mac && r.id===id && r.version===version &&
+      r.state==='confirmed' && r.revision===r.sha256 && r.sceneId[14]==='8');
+    if (hit) return {sceneId:hit.sceneId,sha256:hit.sha256};
+  },async checkLegacy(ip,factoryRows,legacyBindings) {
     const {entries}=await store.load();
     authority(poolConfig(),legacyBindings,factoryRows,entries);
-    if(entries.some(r=>r.ip===ip && r.state==='pending')) fail(409,'slot_pending','A previous selection may have changed this device. Reconcile offline.');
-  },async prepare(input,factoryRows,legacyBindings,originalSlug) {
+    if(entries.some(r=>r.ip===ip && r.state==='pending')) pendingError();
+  },async prepare(input,factoryRows,legacyBindings,originalSlug,published) {
     const request={...input};
     const keys=['ip','sceneId','title','sha256','revision'];
     if(!(fields(request,keys) || fields(request,[...keys,'replacement'])) || !validIp(request.ip) || !validScene(request))
       fail(400,'invalid_request','Invalid managed scene identity.');
     const auto=originalSlug!==undefined;
+    if(auto ? !integer(published,1,255) : published!==undefined)
+      fail(409,'authority_changed','No valid published version for this animation. Nothing sent.');
     if(auto && Object.hasOwn(request,'replacement')) fail(400,'invalid_request','Originals never request a replacement slot.');
     const mac=auto?await (options.resolveMac??resolveCubeNeighbor)(request.ip):null;
     const getSlots=entries=>{
@@ -191,29 +225,43 @@ export function createSlotManager(dataDir,options={}) {
       return auto?originalSlot(originalSlug,request,mac,slots,configList(legacyBindings,'invalid_bindings'),factoryRows,entries):slots;
     };
     const snapshot=await store.load(),slots=getSlots(snapshot.entries);
-    const {slot,known,version}=selectSlot({slots,entries:snapshot.entries,request,secret});
+    // Do not relax custom slots or operator-assigned pools, even for an Original.
+    const automatic=auto && request.sceneId===originalSceneId(originalSlug) && request.sha256===request.revision;
+    const cacheable=row=>automatic && automaticOriginal(row) && !factoryRows.has(row.id) &&
+      !configList(poolConfig(),'invalid_pool').some(s=>key(s)===key(row));
+    const {slot,known,version}=selectSlot({slots,entries:snapshot.entries,request,secret,published,cacheable});
     const {ip,id,macAddress}=slot,{sceneId,title,sha256,revision}=request;
     const record={ip,macAddress,id,baseVersion:slot.version,version,sceneId,title,sha256,revision,operation:randomUUID(),state:'pending'};
+    // Bind interactive brightness to the last exact Original operation. A key
+    // never proves payload contents or authorizes a general cache-only resume.
+    const previous=snapshot.entries.find(r=>key(r)===key(record) && r.macAddress===macAddress &&
+      r.sceneId===sceneId && r.sha256===sha256 && r.version===version && r.state!=='pending' && cacheable(r));
     let phase='prepared';
-    return Object.freeze({id,version,known,macAddress,async begin(){
-      if(phase!=='prepared') conflict();phase='starting';
-      await store.mutate(snap=>{
-        if(snap.raw!==snapshot.raw) conflict();
-        const current=selectSlot({slots:getSlots(snap.entries),entries:snap.entries,request,secret});
-        if(JSON.stringify(current.slot)!==JSON.stringify(slot) || current.version!==version || current.known!==known) conflict();
-        return snap.entries.filter(r=>key(r)!==key(record)).concat(record);
-      });
-      phase='pending';
-    },async complete(){
+    async function finish(state) {
       if(phase!=='pending') conflict();phase='finishing';
       await store.mutate(snap=>{
         const rows=getSlots(snap.entries);
         if(!rows.some(r=>JSON.stringify(r)===JSON.stringify(slot))) conflict();
         const pending=snap.entries.find(r=>key(r)===key(record));
         if(JSON.stringify(pending)!==JSON.stringify(record)) conflict();
-        return snap.entries.map(r=>r===pending?{...r,state:'confirmed'}:r);
+        return snap.entries.map(r=>r===pending?{...r,state}:r);
       });
-      phase='confirmed';
-    }});
+      phase=state;
+    }
+    return Object.freeze({id,version,known,macAddress,
+      brightnessKey:cacheable(record)?record.operation:undefined, previousKey:previous?.operation,
+      async begin(){
+      if(phase!=='prepared') conflict();phase='starting';
+      await store.mutate(snap=>{
+        if(snap.raw!==snapshot.raw) conflict();
+        const current=selectSlot({slots:getSlots(snap.entries),entries:snap.entries,request,secret,published,cacheable});
+        if(JSON.stringify(current.slot)!==JSON.stringify(slot) || current.version!==version || current.known!==known) conflict();
+        return snap.entries.filter(r=>key(r)!==key(record)).concat(record);
+      });
+      phase='pending';
+    },
+      complete:()=>finish('confirmed'),
+      reserveCache:!known && cacheable(record) ? ()=>finish('unverified') : undefined
+    });
   }};
 }

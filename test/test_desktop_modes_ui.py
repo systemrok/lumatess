@@ -11,8 +11,15 @@ IP = '192.168.42.31'
 
 class DesktopEffects(unittest.TestCase):
     def test_cached_mode_selections(self):
+        self.exercise([])
+
+    @unittest.skipUnless(os.environ.get('LUMATESS_TEST_ORIGINAL_MODE_DIR'), 'Provide the original private records root')
+    def test_legacy_mode_selections(self):
+        self.exercise([os.environ['LUMATESS_TEST_ORIGINAL_MODE_DIR']])
+
+    def exercise(self, mode_args):
         with tempfile.TemporaryDirectory() as data, subprocess.Popen(
-            ['node','test/fixtures/desktop-modes-stdio.mjs',data], cwd=ROOT,
+            ['node','test/fixtures/desktop-modes-stdio.mjs',data,*mode_args], cwd=ROOT,
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8') as node, sync_playwright() as pw:
             try:
                 def call(**params):
@@ -41,14 +48,15 @@ class DesktopEffects(unittest.TestCase):
                 tab=lambda name:page.get_by_role('tab',name=name,exact=True).click()
                 tile=lambda name:page.get_by_role('button',name=name,exact=True)
                 status=page.locator('#power-status')
+                music_names=['Glow','Illusion','Block','Ripple','Soundtrack','Sparks','Color Spectrum','Spectrum','Column','Heartbeat','Seesaw','Box']
                 for mode,group,names in [
                     ('Clock','face',['Lifting','Motion','Sand(min)','Sand','Analog','Digital','Rotation']),
-                    ('Music','effect',['Glow','Illusion','Block','Ripple','Soundtrack','Sparks','Color Spectrum','Spectrum','Column','Heartbeat','Seesaw','Box'])]:
+                    ('Music','effect',music_names)]:
                     tab(mode); buttons=page.locator('#control-'+group+' button');expect(buttons).to_have_count(len(names))
-                    for b,name in zip(buttons.all(),names):
+                    for b,name in zip(buttons.all(),sorted(names, key=str.casefold)):
                         expect(b).to_have_accessible_name(name);expect(b).to_be_disabled()
                         expect(b.locator('.factory-image')).to_have_count(1)
-                    expect(page.locator('#control-'+group+' .factory-card[aria-pressed="true"]')).to_have_count(1)
+                    expect(page.locator('#control-'+group+' button[aria-pressed], #control-'+group+' .preset-check')).to_have_count(0)
                     for width in (640,1220):
                         page.set_viewport_size({'width':width,'height':850});self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
                 expect(tile('Glow')).to_be_disabled();expect(page.locator('#control-music-hint')).to_contain_text('device')
@@ -81,6 +89,40 @@ class DesktopEffects(unittest.TestCase):
                 self.assertEqual([(w[0],w[2][:2]) for w in call()['wire'][len(before):]],[(IP,'60'),(IP,'41')])
                 # A different actual probe has no inherited cache-miss and cannot borrow the earlier token.
                 second='192.168.42.32';select(second);tab('Music');expect(tile('Box')).to_be_enabled()
+                # Same New collection across hosts; selection, firmware and transfer policy remain independent.
+                picker=page.get_by_role('combobox',name='Music collection');before=call()['wire']
+                count=page.locator('#control-music-count');expect(count).to_have_text('12')
+                picker.select_option(label='New');terrain=tile('Sound Terrain');expect(terrain).to_be_enabled()
+                expect(count).to_have_text('2')
+                shock=tile('Shockwave');expect(shock).to_be_enabled()
+                shock.click();expect(status).to_contain_text('requires firmware 2.10');self.assertEqual(call()['wire'],before)
+                self.assertEqual(call()['wire'],before)
+                terrain.click();expect(status).to_contain_text('requires firmware 2.10');self.assertEqual(call()['wire'],before)
+                call(state={'probeMinor':10,'fw':10});select(second);tab('Music');picker.select_option(label='New')
+                # Check the actual cached reselect bytes, not just slider movement.
+                for collection,items in [('Factory',music_names),('New',['Sound Terrain','Shockwave'])]:
+                    picker.select_option(label=collection)
+                    for name in items:
+                        button=tile(name);button.click();expect(status).to_contain_text('command acknowledged')
+                        start=bytes.fromhex(call()['wire'][-1][2]);self.assertEqual(start[0],0x41)
+                        level=12 if start[5]!=12 else 255
+                        before=len(call()['wire'])
+                        with page.expect_response('**/api/studio/modes/start') as pending:
+                            page.locator('#header-brightness').fill(str(level))
+                        self.assertTrue(pending.value.request.post_data_json['cacheOnly'])
+                        self.assertTrue(pending.value.json()['modeAckVerified']);expect(button).to_be_enabled()
+                        changed=start[:5]+bytes([level])+start[6:]
+                        self.assertEqual(call()['wire'][before:],[[second,9999,'6001000d0a'],[second,9999,changed.hex()]],name)
+                with page.expect_response('**/api/studio/modes/start') as sent: shock.click()
+                self.assertEqual(sent.value.request.post_data_json['preset'],'shockwave')
+                expect(status).to_contain_text('Shockwave command acknowledged.')
+                self.assertTrue(call()['wire'][-1][2].startswith('4100006d37'))
+                before=call()['wire']
+                with page.expect_response('**/api/studio/modes/start') as attempt: terrain.click()
+                self.assertTrue(attempt.value.request.post_data_json['selection']);expect(status).to_contain_text('acknowledged')
+                call(state={'reply':'missing'});terrain.click();expect(status).to_contain_text('not cached');expect(terrain).to_be_disabled()
+                self.assertEqual([(w[0],w[2][:2]) for w in call()['wire'][len(before):]],[(second,'60'),(second,'41')]*2)
+                picker.select_option(label='Factory');expect(tile('Glow')).to_be_enabled();call(state={'reply':'ack'})
                 # Navigating back while a new probe is pending must not revive the previous target.
                 hold_probe=True;page.get_by_role('tab',name='Settings',exact=True).click();page.get_by_label('IP ADDRESS').fill('192.168.42.33');tile('Probe and select').click()
                 page.get_by_role('tab',name='Lamp',exact=True).click();tab('Music');expect(tile('Box')).to_be_disabled()
@@ -94,6 +136,24 @@ class DesktopEffects(unittest.TestCase):
                     with page.expect_request('**/api/studio/modes/start') as request: tile(name).click()
                     self.assertTrue(request.value.post_data_json['selection']);expect(status).to_contain_text('acknowledged')
                     after=call()['wire'];self.assertEqual([(w[0],w[2][:2]) for w in after[len(before):]],[(second,'60'),(second,opcode)]);before=after
+                tab('Clock')
+                # Freeze before the click so network and assertion latency cannot
+                # consume any of the five-second acknowledgement lifetime.
+                page.clock.install(time='2028-02-29T23:57:59Z')
+                page.clock.pause_at('2028-02-29T23:58:59Z')
+                tile('Analog').click()
+                expect(status).to_have_text('Analog command acknowledged.')
+                page.clock.fast_forward(4999)
+                self.assertEqual(status.text_content(), 'Analog command acknowledged.')
+                page.clock.fast_forward(1)
+                self.assertEqual(status.text_content(), '')
+                page.clock.resume()
+                before=call()['wire'];page.reload();tab('Clock');expect(tile('Analog')).to_be_visible()
+                tab('Music');expect(tile('Box')).to_be_visible();tab('Lamp');tab('Music')
+                expect(page.locator('#control-face button[aria-pressed], #control-effect button[aria-pressed]')).to_have_count(0)
+                expect(page.locator('#device-resume')).to_have_attribute('aria-pressed','false')
+                expect(page.locator('#selection-mode')).not_to_contain_text('Acknowledged')
+                self.assertEqual(call()['wire'],before)
                 self.assertFalse(errors,errors);self.assertFalse(blocked,blocked);browser.close()
             finally:
                 node.stdin.close()

@@ -31,10 +31,15 @@ class Rc35ColdPicker(unittest.TestCase):
         ctx = self.browser.new_context(service_workers='block'); self.addCleanup(ctx.close)
         self.page = p = ctx.new_page(); self.errors = []; self.traffic = []
         p.on('pageerror', lambda error: self.errors.append(str(error)))
+        self.interface_reads = []
+        self.hosted = hosted
         base = 'https://' + ('hosted' if hosted else 'offline') + '.lumatess.invalid/'
         def intercept(route):
             req = route.request; path = urlsplit(req.url).path.lstrip('/')
             if req.url.startswith(base) and req.method == 'GET':
+                if hosted and req.url == base + 'api/interfaces' and req.post_data_buffer is None:
+                    self.interface_reads.append(req.method)
+                    return route.fulfill(json={'interfaces': []})
                 if path in PUBLIC or path in EXTRAS:
                     data = public_bytes(path) if path in PUBLIC else (ANDROID/'studio'/path).read_bytes()
                     return route.fulfill(body=data, content_type='text/javascript' if path.endswith('.js') else mimetypes.guess_type(path)[0])
@@ -46,8 +51,8 @@ class Rc35ColdPicker(unittest.TestCase):
             localStorage.setItem('tittleSavedDevices',%s);
             const preferred=%s; if(preferred)localStorage.setItem('%s', JSON.stringify({ip:preferred}));
             window.calls=[]; if(location.hostname==='offline.lumatess.invalid') window.AndroidStudio={modeCatalog:()=>'[]',leaveSettings:()=>{},
-              forget:ip=>calls.push({op:'forget',ip}),request:(id,op,body)=>{
-                calls.push({id,op,...JSON.parse(body)});
+              forget:ip=>calls.push({op:'forget',body:{ip}}),request:(id,op,body)=>{
+                calls.push({id,op,body:JSON.parse(body)});
                 if(op==='interfaces') androidReply(id,{interfaces:[]});
               }};""" % (json.dumps(json.dumps(rows)), json.dumps(preferred), PREF))
         self.menu = p.locator('#active-device')
@@ -55,6 +60,20 @@ class Rc35ColdPicker(unittest.TestCase):
 
     def tearDown(self):
         self.assertEqual(self.errors, []); self.assertEqual(self.traffic, [])
+        self.assertEqual(self.interface_reads, ['GET'] if self.hosted else [])
+
+    def assert_bridge(self, *after_startup):
+        calls = self.page.evaluate('calls.map(c => [c.op, c.body])')
+        self.assertEqual(calls, [['interfaces', {}], *after_startup])
+
+    def reply_probe(self, device, selection):
+        # The startup interface snapshot has its own ID. Even a late reply
+        # must address the original probe, not that read or the current peer.
+        ids = self.page.evaluate("ip => calls.filter(c => c.op === 'probe' && c.body.ip === ip).map(c => c.id)",
+                                 device['ipAddress'])
+        self.assertEqual(len(ids), 1)
+        self.page.evaluate('([id,reply]) => androidReply(id,reply)',
+                           [ids[0], dict(ok=True, device=dict(device, source='device-info'), controlSelection=selection)])
 
     def closed_text(self):
         # Chromium's own closed combobox value, not the inventory/option texts.
@@ -71,7 +90,7 @@ class Rc35ColdPicker(unittest.TestCase):
     def test_rc35_forgetting_verified_twin_leaves_closed_prompt_not_other_twin(self):
         url = self.fixture(); p = self.page; p.goto(url)
         expect(p.locator('#power-status')).to_contain_text('Checking Fixture Light')
-        p.evaluate("d=>androidReply(calls[0].id,{ok:true,device:{...d,source:'device-info'},controlSelection:'fixture'})", ROWS[0])
+        self.reply_probe(ROWS[0], 'fixture')
         expect(p.locator('#device-power')).to_be_enabled()
         self.assertEqual(self.closed_text(), 'Fixture Light · ' + A)
         p.get_by_role('tab',name='Settings',exact=True).click()
@@ -81,7 +100,7 @@ class Rc35ColdPicker(unittest.TestCase):
         self.assertEqual(self.closed_text(), 'Choose a device…')
         expect(self.menu).to_have_value(''); expect(p.locator('#device-power')).to_be_disabled()
         self.assertIsNone(p.evaluate('k=>localStorage.getItem(k)',PREF))
-        self.assertEqual(p.evaluate("calls.map(c=>[c.op,c.ip||null])"), [['probe',A],['interfaces',None],['forget',A]])
+        self.assert_bridge(['probe', {'ip': A, 'timeoutMs': 3000}], ['interfaces', {}], ['forget', {'ip': A}])
         self.assertEqual(p.evaluate('JSON.parse(localStorage.tittleSavedDevices)'), [ROWS[1]])
 
     def test_rc35_android_cold_paint_never_publishes_template_or_cached_authority(self):
@@ -140,10 +159,10 @@ class Rc35ColdPicker(unittest.TestCase):
         expect(p.locator('#power-status')).to_contain_text('Could not connect',timeout=800)
         self.assertEqual(self.closed_text(),'Fixture Light · '+A); expect(p.locator('#device-power')).to_be_disabled()
         p.get_by_role('button',name='Details').click(); expect(p.locator('#status-reason')).to_contain_text('timed out')
-        p.evaluate("d=>androidReply(calls[0].id,{ok:true,device:{...d,source:'device-info'},controlSelection:'late'})",ROWS[0])
+        self.reply_probe(ROWS[0], 'late')
         p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
         expect(p.locator('#device-power')).to_be_disabled(); expect(p.locator('#power-status')).to_contain_text('Could not connect')
-        self.assertEqual(p.evaluate('calls.map(c=>[c.op,c.ip])'),[['probe',A]])
+        self.assert_bridge(['probe', {'ip': A, 'timeoutMs': 3000}])
 
     def test_rc35_android_timed_out_bridge_read_does_not_block_explicit_retry(self):
         url = self.fixture(); p = self.page; p.clock.install(); p.goto(url)
@@ -152,12 +171,14 @@ class Rc35ColdPicker(unittest.TestCase):
         p.get_by_role('tab',name='Settings',exact=True).click()
         p.get_by_role('button',name=f'Use device Fixture Light ({B})').click()
         p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
-        self.assertEqual(p.evaluate("calls.filter(c=>c.op==='probe').map(c=>c.ip)"), [A,B])
-        p.evaluate("d=>androidReply(calls.find(c=>c.ip===d.ipAddress).id,{ok:true,device:{...d,source:'device-info'},controlSelection:'second'})",ROWS[1])
+        expected = [['probe', {'ip': A, 'timeoutMs': 3000}], ['interfaces', {}],
+                    ['probe', {'ip': B, 'timeoutMs': 3000, 'includeCurrentMode': True}]]
+        self.assert_bridge(*expected)
+        self.reply_probe(ROWS[1], 'second')
         expect(p.locator('#device-power')).to_be_enabled()
-        p.evaluate("d=>androidReply(calls[0].id,{ok:true,device:{...d,source:'device-info'},controlSelection:'late'})",ROWS[0])
+        self.reply_probe(ROWS[0], 'late')
         self.assertEqual(self.closed_text(),'Fixture Light · '+B)
-        self.assertEqual(p.evaluate("calls.map(c=>[c.op,c.ip||null])"),[['probe',A],['interfaces',None],['probe',B]])
+        self.assert_bridge(*expected)
 
     def test_rc35_android_missing_shell_module_reports_failure_without_revealing_defaults(self):
         url = self.fixture(); p = self.page
@@ -186,7 +207,9 @@ class Rc35ColdPicker(unittest.TestCase):
                 url = self.fixture(rows=rows, preferred=preferred); p = self.page; p.goto(url)
                 self.assertEqual(self.closed_text(),label)
                 expect(p.locator('#lamp-count')).to_have_text('1 / 6'); expect(p.locator('#device-power')).to_be_disabled()
-                self.assertEqual(p.evaluate("calls.map(c=>[c.op,c.ip,c.timeoutMs])"),
-                                 [['probe',expected_ip,3000]] if expected_ip else [])
+                if expected_ip:
+                    self.assert_bridge(['probe', {'ip': expected_ip, 'timeoutMs': 3000}])
+                else:
+                    self.assert_bridge()
                 self.assertEqual(self.errors,[]); self.assertEqual(self.traffic,[])
                 p.close()

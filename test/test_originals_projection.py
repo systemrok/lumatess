@@ -11,6 +11,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'app/resources/originals'
+# Master pixels stay exact. test_motion_delivery checks delivery against them.
+MASTERS = ROOT / 'test/fixtures/preview-masters/app/resources/originals'
 EXPECTED = json.loads((ROOT/'test/fixtures/originals-projection.json').read_bytes())
 sha = lambda b: hashlib.sha256(b).hexdigest()
 
@@ -21,7 +23,7 @@ class Originals(unittest.TestCase):
             with self.subTest(slug=slug):
                 folder = PACK/slug
                 self.assertEqual(sha((folder/'animation.bin').read_bytes()), e['nativeSha256'])
-                with Image.open(folder/'motion.webp') as im:
+                with Image.open(MASTERS/slug/'motion.webp') as im:
                     self.assertEqual(im.info['loop'], e['loop'])
                     self.assertEqual(im.n_frames, e['frames'])
                     durations, phases = [], hashlib.sha256()

@@ -18,7 +18,7 @@ PUBLIC, RESOURCES = APP / 'public', APP / 'resources'
 URL = 'http://studio.invalid/lumatess/'
 MODES = ('lifting motion sand-min sand analog digital rotation glow illusion block ripple '
          'soundtrack sparks color-spectrum spectrum column heartbeat seesaw box').split()
-WIDTHS = (320, 390, 480, 481, 680, 681, 1000, 1001, 1280)
+WIDTHS = (320, 390, 480, 481, 601, 680, 681, 962, 1000, 1001, 1280)
 
 
 def catalog(name):
@@ -69,35 +69,46 @@ class PickerLayout(unittest.TestCase):
         if selector.startswith(('#factory-tools', '#originals-library')):
             # A broken raster replaced by the unavailable state cannot prove artwork fit.
             image = cards.locator('img').first
+            expect(image).to_have_attribute('src',re.compile(r'.+'))
             image.evaluate("async i=>{i.loading='eager'; await i.decode()}")
         p.evaluate('window.scrollTo(0,0)')
-        columns = 2 if width <= 480 else 3 if width <= 680 else 4 if width <= 1000 else 6
-        height = 124 if width <= 480 else 130 if width <= 680 else 144
+
         result = grid.evaluate('''g => {
             const box = e => e.getBoundingClientRect();
             const cards = [...g.children].filter(e => e.matches('button') && e.getClientRects().length);
-            return {grid:box(g).toJSON(), footer:box(document.querySelector('footer')).top,
+            return {gap:getComputedStyle(g).gap, grid:box(g).toJSON(), footer:box(document.querySelector('footer')).top,
               overflow:document.documentElement.scrollWidth > document.documentElement.clientWidth,
               rows:cards.map(c => {
                 const [stage, caption] = c.children, media = stage.querySelector('svg,img,canvas');
                 const b=box(c), s=box(stage), m=media && box(media), cap=box(caption);
                 const range=document.createRange(); range.selectNodeContents(caption.firstElementChild);
                 const titleFits=[...range.getClientRects()].every(r=>r.left>=cap.left && r.right<=cap.right && r.top>=cap.top && r.bottom<=cap.bottom);
-                return [b.x,b.y,b.width,b.height,s.height,cap.height,titleFits,
-                  !m || (m.width>0 && m.height>0 && m.left>=s.left-.1 && m.right<=s.right+.1 && m.top>=s.top-.1 && m.bottom<=s.bottom+.1)];
+                const inset = !m || (Math.abs(m.width-s.width*.9)<.1 && Math.abs(m.height-s.height*.9)<.1 &&
+                  Math.abs(m.left-s.left-s.width*.05)<.1 && Math.abs(m.top-s.top-s.height*.05)<.1 && getComputedStyle(media).objectFit==='cover');
+                const style=getComputedStyle(caption);
+                return [b.x,b.y,b.width,b.height,s.height,cap.height,titleFits,inset,
+                  parseFloat(style.fontSize),style.fontWeight,getComputedStyle(stage).backgroundColor];
               })};
         }''')
         rows, g = result['rows'], result['grid']
         x, y, card_w, *_ = rows[0]
+        columns = max(1, int((g['width']+7)//117))  # 110 px minimum card + 7 px gap
+        self.assertEqual(result['gap'], '7px')
         self.assertFalse(result['overflow'])
         self.assertEqual(sum(row[1] == y for row in rows), min(count, columns))
-        for i, (left, top, w, h, art, caption, title_fits, contained) in enumerate(rows):
+        for i, (left, top, w, h, art, caption, title_fits, inset, font, weight, background) in enumerate(rows):
             self.assertAlmostEqual(w, card_w, delta=.05)
-            self.assertAlmostEqual(left, x + (i % columns) * (card_w + 10), delta=.15)
-            self.assertAlmostEqual(top, y + (i // columns) * (height + 10), delta=.05)
-            self.assertEqual((h, art, caption, contained), (height, height - 42, 40, True), (selector, width, i))
+            self.assertAlmostEqual(left, x + (i % columns) * (card_w + 7), delta=.15)
+            above = rows[i-columns] if i >= columns else None
+            self.assertAlmostEqual(top, above[1]+above[3]+7 if above else y, delta=.05)
+            self.assertAlmostEqual(art, w-2, delta=.05)
+            self.assertGreaterEqual(caption, 36)
+            self.assertGreaterEqual(h+.05, art+caption+2)
+            self.assertTrue(inset, (selector, width, i, 'media inset or fit'))
+            self.assertAlmostEqual(font, 14-96/72, places=2)
+            self.assertEqual((weight, background), ('600', 'rgb(14, 25, 30)'))
             self.assertTrue(title_fits, (selector, width, i, 'caption clipped'))
-        self.assertGreaterEqual(g['bottom'], rows[-1][1] + height)
+        self.assertGreaterEqual(g['bottom'], rows[-1][1] + rows[-1][3])
         self.assertGreaterEqual(result['footer'], g['bottom'])
         return (g['x'], g['y'], g['width'], x, y, card_w)
 
@@ -152,20 +163,26 @@ class PickerLayout(unittest.TestCase):
                 p.locator('#tab-'+mode).click()
                 panel=p.locator('#panel-'+mode)
                 if mode=='lamp':
-                    cube=panel.get_by_role('img',name='Lamp illustration: #FF6A00, brightness 255 of 255')
+                    cube=panel.get_by_role('img',name='Lamp illustration: #FF6A00')
                     raster=lambda:p.locator('#lamp-cube .signal').evaluate('c=>c.toDataURL()')
-                    before=raster();p.locator('#lamp-favorite-toggle').click()
+                    before=raster();level=p.locator('#header-brightness');level.fill('0')
+                    self.assertEqual(before,raster());expect(cube.locator('.emitters')).to_have_css('opacity','1')
+                    level.fill('255');p.locator('#lamp-favorite-toggle').click()
                     p.locator('#lamp-wheel').press('ArrowRight');self.assertNotEqual(before,raster())
                     p.locator('#lamp-favorites button').first.click();expect(cube).to_be_visible();self.assertEqual(before,raster())
                     p.locator('#lamp-favorite-toggle').click()
                 elif mode=='weather':
-                    expect(panel.get_by_role('img',name='Weather preview: Moon')).to_be_visible()
+                    image=panel.get_by_role('img',name='Weather preview: Moon');expect(image).to_be_visible()
+                    p.locator('#header-brightness').fill('0');expect(image).to_have_css('filter','none');p.locator('#header-brightness').fill('255')
                 else:
                     for img in panel.locator('.preset-art img').all():
                         expect(img).to_have_attribute('src',re.compile(r'\.png$'));img.evaluate('i=>i.decode()')
-                    selected=panel.locator('[aria-pressed=true] .preset-art')
+                    expect(panel.locator('.preset-picker button[aria-pressed], .preset-check')).to_have_count(0)
+                    art=panel.get_by_role('button',name='Digital' if mode=='clock' else 'Glow',exact=True).locator('.preset-art')
                     level=p.locator('#header-brightness')
-                    old=selected.screenshot();level.fill('0');self.assertNotEqual(old,selected.screenshot());level.fill('255')
+                    old=art.screenshot();level.fill('0');self.assertEqual(old,art.screenshot())
+                    if mode=='clock':expect(p.locator('#control-clock-time')).to_have_css('opacity','1')
+                    level.fill('255')
                 self.assertLessEqual(p.evaluate('document.documentElement.scrollWidth'),width)
                 if directory: panel.screenshot(path=str(Path(directory)/f'{mode}-{width}.png'))
         observation.clear();p.locator('#tab-lamp').click();p.locator('#tab-weather').click()
@@ -255,9 +272,9 @@ class PickerLayout(unittest.TestCase):
                 self.assertEqual(len(calls), start)
                 late = choose(shelf); state('checking', 'Checking Shelf…')
                 chosen = choose(desk); state('checking', 'Checking Desk…')
-                chosen.fulfill(json={'device': devices[desk]}); state('ok', 'Desk connected.')
+                chosen.fulfill(json={'device': devices[desk]}); state('ok', 'Desk connected · mode check unavailable.')
                 late.fulfill(json={'device': devices[shelf]}); expect(menu).to_have_value(desk)
-                p.clock.fast_forward(2000); state('idle', '')
+                p.clock.fast_forward(5000); state('idle', '')
                 request = send('off'); state('idle', '')
                 request.fulfill(json=ack);expect(p.locator('#selection-mode')).to_have_text('Acknowledged: Off')
                 state('idle', '')
@@ -268,7 +285,7 @@ class PickerLayout(unittest.TestCase):
                 retry = send('off'); state('idle','')
                 chosen = choose(shelf); state('checking','Checking Shelf…')
                 retry.fulfill(json=ack)
-                chosen.fulfill(json={'device': devices[shelf]}); state('ok','Shelf connected.')
+                chosen.fulfill(json={'device': devices[shelf]}); state('ok','Shelf connected · mode check unavailable.')
                 expect(power).to_have_accessible_name('Turn device off')
                 wrong = choose(desk); wrong.fulfill(json={'device': devices[shelf]})
                 state('error','Could not connect to Desk.'); p.clock.fast_forward(3000); state('error','Could not connect to Desk.')
@@ -302,14 +319,131 @@ class PickerLayout(unittest.TestCase):
         self.assertCountEqual(transparent, titles.values())
         self.assertFalse(self.errors, self.errors)
 
+    def test_clock_faces_are_alphabetical(self):
+        self.page.get_by_role('tab', name='Clock', exact=True).click()
+        tiles = self.page.locator('#control-face button strong')
+        expect(tiles).to_have_count(7)
+        self.assertEqual(tiles.all_text_contents(),
+                         ['Analog', 'Digital', 'Lifting', 'Motion', 'Rotation', 'Sand', 'Sand(min)'])
+        self.assertEqual(self.errors, [])
+
+    def test_music_collections_filter_locally_in_alphabetical_order(self):
+        p = self.page
+        p.get_by_role('tab', name='Music', exact=True).click()
+        panel = p.get_by_role('tabpanel', name='Music', exact=True)
+        picker = panel.get_by_role('combobox', name='Music collection')
+        tiles = panel.locator('#control-effect button strong')
+        factory = ['Block', 'Box', 'Color Spectrum', 'Column', 'Glow', 'Heartbeat',
+                   'Illusion', 'Ripple', 'Seesaw', 'Soundtrack', 'Sparks', 'Spectrum']
+        expect(tiles).to_have_text(factory)
+        expect(picker).to_have_value('factory')
+        expect(picker.locator('option')).to_have_text(['Factory', 'New'])
+        expect(panel.locator('select')).to_have_count(1)  # Music has no category.
+        api = []
+        p.on('request', lambda req: api.append(req.url) if '/api/' in req.url else None)
+        picker.select_option(label='New')  # This catalog advertises no authored effects.
+        expect(tiles).to_have_count(0)
+        expect(panel.locator('#control-music-count')).to_have_text('0')
+        expect(panel.locator('#control-music-hint')).not_to_contain_text('Connect a device')
+        picker.select_option(label='Factory')
+        expect(tiles).to_have_text(factory)
+        expect(panel.locator('#control-music-count')).to_have_text('12')
+        self.assertEqual(api, [])
+        self.assertEqual(self.errors, [])
+
+    def test_sound_terrain_preview_and_disconnected_click_are_local(self):
+        p = self.page
+        p.route(URL+'api/studio/modes', lambda r: r.fulfill(json={
+            'policy': 'bundled', 'presets': [*MODES, 'sound-terrain', 'shockwave']}))
+        p.reload()
+        p.get_by_role('tab', name='Music', exact=True).click()
+        picker = p.get_by_role('combobox', name='Music collection')
+        tiles = p.get_by_role('group', name='Visualizer effect').get_by_role('button')
+        expect(tiles).to_have_count(12)
+        count = p.locator('#control-music-count')
+        expect(count).to_have_role('status')
+        expect(count).to_be_visible()
+        expect(count).to_have_text('12')
+        factory = [b.get_attribute('aria-label') for b in tiles.all()]
+        api = []
+        p.on('request', lambda req: api.append(req.url) if '/api/' in req.url else None)
+        picker.select_option(label='New')
+        expect(tiles).to_have_count(2)
+        expect(count).to_have_text('2')
+        self.assertEqual(tiles.locator('strong').all_text_contents(), ['Shockwave', 'Sound Terrain'])
+        marks = p.locator('#control-effect button[aria-pressed], #control-effect .preset-check')
+        expect(marks).to_have_count(0)
+        for index, (slug, title) in enumerate([('shockwave', 'Shockwave'), ('sound-terrain', 'Sound Terrain')]):
+            tile = tiles.nth(index)
+            expect(tile).to_have_accessible_name(title)
+            expect(tile).to_be_disabled()
+            image = tile.locator('img')
+            poster, motion = (f'preset-previews/{slug}.' + ext for ext in ('png', 'webp'))
+            def decoded(src):
+                expect(image).to_have_attribute('src', src)
+                image.evaluate('img => img.decode()')
+            p.emulate_media(reduced_motion='no-preference')
+            decoded(poster)
+            tile.hover(); decoded(motion)
+            p.mouse.move(0, 0); decoded(poster)
+            picker.focus()
+            for _ in range(index + 1): p.keyboard.press('Tab')
+            expect(tile).to_be_focused(); decoded(motion)
+            p.emulate_media(reduced_motion='reduce'); decoded(poster)
+            tile.press('Enter'); tile.click(force=True)
+        picker.select_option(label='Factory')
+        expect(tiles).to_have_count(12)
+        self.assertEqual([b.get_attribute('aria-label') for b in tiles.all()], factory)
+        self.assertEqual(api, [])
+        self.assertEqual(self.errors, [])
+
+    def test_verified_sound_terrain_click_posts_one_music_start_with_current_levels(self):
+        p = self.page
+        ip, token = '192.168.42.32', 'verified-music-fixture'
+        device = dict(ipAddress=ip, source='device-status', name='Fixture',
+                      firmwareVersionHigh=2, firmwareVersionLow=10, modeSelection=token)
+        p.route(URL+'api/studio/modes', lambda r: r.fulfill(json={
+            'policy': 'bundled', 'presets': [*MODES, 'sound-terrain', 'shockwave']}))
+        p.route(URL+'api/probe', lambda r: r.fulfill(json={'ok': True, 'device': device}))
+        p.route(URL+'api/studio/modes/start', lambda r: r.fulfill(json={
+            'ok': True, 'modeAckVerified': True, 'preset': 'sound-terrain'}))
+        p.route(URL+'api/saved-tittles', lambda r: r.fulfill(json={'tittles': [{'ipAddress': ip, 'name': 'Fixture'}]})
+                if r.request.method == 'GET' else r.fallback())
+        p.reload()  # A sole saved fixture is probed on startup; it is not itself a selection.
+        expect(p.locator('#device-power')).to_be_enabled()
+        expect(p.get_by_role('combobox', name='Device', exact=True)).to_have_value(ip)
+        p.get_by_role('tab', name='Music', exact=True).click()
+        expect(p.get_by_role('button', name='Glow', exact=True)).to_be_enabled()
+        api = []
+        p.on('request', lambda req: api.append((req.method, req.url, req.post_data_json))
+             if '/api/' in req.url else None)
+        picker = p.get_by_role('combobox', name='Music collection')
+        picker.select_option(label='New'); picker.select_option(label='Factory')
+        p.get_by_label('Brightness', exact=True).fill('87')
+        p.get_by_label('Microphone sensitivity').fill('61')
+        picker.select_option(label='New')
+        self.assertEqual(api, [])
+        p.get_by_role('button', name='Sound Terrain', exact=True).click()
+        expect(p.locator('#power-status')).to_have_text('Sound Terrain command acknowledged.')
+        marks = p.locator('#control-effect button[aria-pressed], #control-effect .preset-check')
+        expect(marks).to_have_count(0)
+        picker.select_option(label='Factory')
+        expect(p.get_by_role('button', name='Glow', exact=True)).to_be_enabled()
+        picker.select_option(label='New')
+        expect(p.get_by_role('button', name='Sound Terrain', exact=True)).to_be_enabled()
+        expect(marks).to_have_count(0)
+        self.assertEqual(api, [('POST', URL+'api/studio/modes/start', {
+            'ip': ip, 'selection': token, 'preset': 'sound-terrain', 'intensity': 87, 'sensitivity': 61})])
+        self.assertEqual(self.errors, [])
+
     def test_music_sample_respects_motion_preference(self):
         p = self.page
         p.get_by_role('tab', name='Music', exact=True).click()
-        tile=p.locator('#control-effect [aria-pressed=true]');active=tile.locator('img')
+        tile=p.get_by_role('button',name='Glow',exact=True);active=tile.locator('img')
         expect(active).to_have_attribute('src','preset-previews/glow.png')
         p.emulate_media(reduced_motion='no-preference');tile.hover()
         expect(active).to_have_attribute('src','preset-previews/glow.webp');active.evaluate('i=>i.decode()')
-        expect(p.locator('#control-effect [aria-pressed=false] img[src$=".webp"]')).to_have_count(0)
+        expect(p.locator('#control-effect img[src$=".webp"]')).to_have_count(1)
         p.emulate_media(reduced_motion='reduce');expect(active).to_have_attribute('src','preset-previews/glow.png')
         p.get_by_label('Microphone sensitivity').fill('0');expect(p.locator('#control-sensitivity-value')).to_have_text('0')
         self.assertFalse(self.errors, self.errors)
@@ -335,6 +469,8 @@ class PickerLayout(unittest.TestCase):
                     expect(p.get_by_role('slider',name=label,exact=True)).to_be_visible()
                 p.get_by_role('tab', name='Animation', exact=True).click()
                 collection.select_option('factory')
+                level=p.locator('#header-brightness');level.fill('0')
+                expect(p.locator('#panel-animation .factory-image img').first).to_have_css('filter','none');level.fill('255')
                 expect(collection.locator('option')).to_have_text(['Factory', 'New'])
                 expect(category.locator('option:checked')).to_have_text('All categories')
                 expect(category).to_have_value('')

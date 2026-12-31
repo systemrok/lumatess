@@ -13,7 +13,7 @@ final class ApWifiLink implements ApProvision.Link {
     private final Context ctx;
     private final BooleanSupplier cancelled;
     final Network network;
-    final String iface,radio;
+    final String iface,ssid,radio;
     final Inet4Address local,target;
     final int prefix;
     private static Failure unavailable(){return new Failure(Reason.CHANGED);}
@@ -29,7 +29,7 @@ final class ApWifiLink implements ApProvision.Link {
     @SuppressWarnings("deprecation")
     private ApWifiLink(ApWifiObservation obs,BooleanSupplier cancelled)throws Failure {
         this.cancelled=cancelled;ctx=obs.ctx;
-        ApWifiObservation.Radio r=obs.current("Tittle-AP",false);network=r.net;radio=r.bssid;
+        ApWifiObservation.Radio r=obs.current("Tittle-AP",false);network=r.net;ssid=r.ssid;radio=r.bssid;
         try{target=TittleStatus.privateIP("192.168.1.1");}catch(IOException e){throw new AssertionError(e);}
         LinkProperties lp=obs.cm.getLinkProperties(network);
         if(lp==null||lp.getInterfaceName()==null||lp.getInterfaceName().isEmpty())throw new Failure(Reason.PENDING);
@@ -52,9 +52,34 @@ final class ApWifiLink implements ApProvision.Link {
             if(ol.getLinkAddresses().stream().anyMatch(a->local.equals(a.getAddress())))throw new Failure(Reason.SOURCE_CONFLICT);}
     }
     public byte[] source(){return local.getAddress();}
-    public void verify()throws IOException {ApWifiLink now=check(ctx,cancelled,false);if(!network.equals(now.network)||!iface.equals(now.iface)||!local.equals(now.local)||prefix!=now.prefix||!radio.equals(now.radio))throw unavailable();}
+    private void same(ApWifiLink now)throws Failure {
+        if(!network.equals(now.network)||!iface.equals(now.iface)||!local.equals(now.local)||prefix!=now.prefix||!radio.equals(now.radio))throw unavailable();
+    }
+    private volatile java.util.function.IntSupplier remaining=()->Integer.MAX_VALUE;
+    public void limit(java.util.function.IntSupplier remaining){this.remaining=remaining;}
+    private boolean stopped(){return cancelled.getAsBoolean() || remaining.getAsInt()<=0;}
+    public void verify()throws IOException {same(check(ctx,this::stopped,false));}
+    // Keep a single passive callback while waiting. It never requests or selects a network.
+    public ApProvision.Monitor monitor()throws IOException {
+        ApWifiObservation obs=new ApWifiObservation(ctx,network);
+        return new ApProvision.Monitor(){
+            public void check()throws Failure {
+                same(await(()->new ApWifiLink(obs,cancelled),ApWifiLink.this::stopped,1000,false));
+            }
+            public void close(){obs.close();}
+        };
+    }
+    public String radio(){return radio;}
     public Socket connect()throws IOException {
-        verify();Socket s=new Socket(java.net.Proxy.NO_PROXY);try{network.bindSocket(s);s.bind(new InetSocketAddress(local,0));s.connect(new InetSocketAddress(target,9999),2500);if(!fromAP(s))throw unavailable();return s;}
+        verify();Socket s=new Socket(java.net.Proxy.NO_PROXY);
+        try{
+            network.bindSocket(s);s.bind(new InetSocketAddress(local,0));
+            int ms=Math.min(2500,remaining.getAsInt());
+            if(ms<=0 || cancelled.getAsBoolean())throw new SocketTimeoutException();
+            s.connect(new InetSocketAddress(target,9999),ms);
+            if(stopped() || !fromAP(s))throw unavailable();
+            return s;
+        }
         catch(IOException|RuntimeException e){s.close();throw e;}
     }
     public ApProvision.Reports listen()throws IOException {verify();return new ApReportListener(network,local,target);}

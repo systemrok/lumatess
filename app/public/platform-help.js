@@ -1,20 +1,29 @@
-import { guides } from './platform-guide-content.js';
-
 // The packaged shell chooses the edition; browser UA, URL and saved settings do not.
 const edition = document.documentElement.dataset.helpEdition;
 const link = document.querySelector('#platform-help-open');
 const dialog = document.querySelector('#platform-help');
 const article = dialog.querySelector('article');
-const template = document.createElement('template');
-// Only the bundled, build-time generated guide HTML is rendered here.
-template.innerHTML = guides[edition];
+let template, visit=0;
 link.hidden = false;
 
-function syncDialog() {
+async function syncDialog() {
+  const id=++visit;
   if (history.state?.platformHelp === true) {
-    if (dialog.open) return;
+    if (!dialog.open) dialog.showModal();
+    if (!template) {
+      article.textContent='Loading help…';
+      try {
+        const {guides}=await import('./platform-guide-content.js');
+        if (id!==visit || !dialog.open || closing) return;
+        if (typeof guides[edition]!=='string') throw Error();
+        template=document.createElement('template');
+        template.innerHTML=guides[edition];
+      } catch {
+        if (id===visit && dialog.open) article.textContent='Help could not be loaded. Reopen Lumatess and try again.';
+        return;
+      }
+    }
     article.replaceChildren(template.content.cloneNode(true));
-    dialog.showModal();
     article.scrollTop = 0;
   } else if (dialog.open) {
     dialog.close();
@@ -23,6 +32,7 @@ function syncDialog() {
 }
 link.addEventListener('click', event => {
   event.preventDefault();
+  if (dialog.open || closing) return;
   history.pushState({platformHelp:true}, ''); // Preserve the Studio route, including its hash.
   syncDialog();
 });
@@ -50,6 +60,9 @@ article.addEventListener('click', event => {
   if (!href.startsWith('#') || href.length === 1) return;
   const target = article.querySelector('#' + CSS.escape(href.slice(1)));
   if (target) {
+    // Topic shortcuts reveal the full offline instructions before moving focus.
+    const disclosure = target.closest('details');
+    if (disclosure) disclosure.open = true;
     target.tabIndex = -1;
     target.focus({preventScroll:true});
     target.scrollIntoView({block:'start'});

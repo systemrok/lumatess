@@ -1,4 +1,4 @@
-<h1 align="center"><img src=".github/docs/lumatess-header.png" alt="Lumatess — Open source apps for the Tittle light cube" width="1200"></h1>
+<h1 align="center"><img src=".github/docs/lumatess.png" alt="Lumatess — Open source apps for the Tittle light" width="1200"></h1>
 
 <p align="center">
   <a href="LICENSE"><img alt="software license: MIT" src="https://img.shields.io/badge/software%20license-MIT-27826d?style=flat"></a>
@@ -6,7 +6,7 @@
   <a href="#disclaimer"><img alt="status: experimental" src="https://img.shields.io/badge/status-experimental-a65e16?style=flat"></a>
 </p>
 
-Lumatess is an open source app for the [Tittle light](https://www.instagram.com/tittlelight/), an 8 × 8 × 8 RGB LED cube launched on [Indiegogo](https://www.indiegogo.com/en/projects/davidau/tittle-light-the-captivating-3d-led-smart-lamp) by SPIN-R in 2016. The original Tittle iOS and Android apps no longer work or are not available in app stores. Lumatess provides an alternative with most of the functionality so your Tittle can keep lighting up your life!
+Lumatess is an open source app for the [Tittle light](https://www.instagram.com/tittlelight/), an 8 × 8 × 8 RGB LED display launched on [Indiegogo](https://www.indiegogo.com/en/projects/davidau/tittle-light-the-captivating-3d-led-smart-lamp) by SPIN-R in 2016. The original Tittle iOS and Android apps no longer work or are not available in app stores. Lumatess provides an alternative with most of the functionality so your Tittle can keep lighting up your life!
 
 <br>
 
@@ -16,10 +16,10 @@ Lumatess is an open source app for the [Tittle light](https://www.instagram.com/
 
 ## Features ##
 
-- Set up a new Tittle using wifi (Windows, Android and Mac only).
+- Set up a new Tittle on 2.4 GHz Wi-Fi (Windows, macOS and standalone Android only).
 - Discover and name Tittle on your network.
-- Select lamp mode, weather mode, 12 music visualizer modes and 7 clock modes with time sync.
-- View 138 original factory Tittle animations and 7 brand new animations.
+- Select lamp mode, weather mode, 12 Factory music visualizers plus Shockwave and Sound Terrain for firmware 2.10 and 7 clock modes with time sync.
+- View 138 original factory Tittle animations and 8 brand new animations.
 - Accurate animation previews based on a software emulation of the Tittle. 
 - Supports known Tittle firmware 2.5 and 2.10. 
 
@@ -27,15 +27,30 @@ Lumatess is an open source app for the [Tittle light](https://www.instagram.com/
 
 - Lumatess does not support the timer, alarm and paint functions of the original Tittle app.
 - Tittle online weather service no longer functions correctly, so the weather conditions only update once when the mode is changed.
+- Weather lookups send the selected city ID to `app.tittlelight.com`. Because the provider's certificate expired, only this request skips HTTPS certificate verification. Someone on the network could supply false conditions. Logs include the city, provider, elapsed time and lookup result.
 - Tittle firmware 2.5 does not support weather temperatures in Fahrenheit. Newer firmware 2.10 supports both Celsius and Fahrenheit. 
 - Lumatess does not currently support Tittle firmware upgrades.
-- Desktop setup supports AP and Smart setup. Standalone Android supports AP setup only.
+- Desktop setup supports AP and Smart setup. Standalone Android offers AP setup and experimental Smart setup. Android provisioning is not yet verified on hardware.
 - The Windows launcher is not publisher-signed. The Mac app is ad-hoc signed, and the Android APK uses the project’s Android signing key.
-- Lumatess requests network and location permissions that are necessary to setup the Tittle on wi-fi. Lumatess only stores your configuration locally and does not store or share any other information.
+- Lumatess requests network and location permissions where needed for Wi-Fi setup. It stores configuration locally and does not save or log your Wi-Fi password.
+- Web, Node.js, Docker and hosted Android can control Tittles already on your network but cannot set up Wi-Fi.
+
+## Connecting your Tittle
+
+Already on your network? Use **Settings → Discover** instead of repeating setup. For a new Tittle, open **Settings** in a native app. Enter your home Wi-Fi details first, then choose **Continue** before preparing your Tittle.
+
+**Your Wi-Fi password is sent without encryption and can be intercepted. Don't use in a crowded area.**
+
+**Smart setup** keeps you on your home network. Enter your Wi-Fi name and password, then choose **Continue** to review the 2.4 GHz access point. Use **Advanced Wi-Fi settings** to choose another match or enter a BSSID manually. On Windows Private Ethernet, keep Wi-Fi enabled for automatic selection. Your router must forward multicast from Ethernet to Wi-Fi. For Smart setup, stop at the white waterfall animation.
+
+**AP setup** requires Wi-Fi. After entering your details, follow the white and yellow waterfall instructions, join **Tittle-AP** and return to Lumatess. Check the home Wi-Fi name before sending.
+
+Only **Connect** sends your Wi-Fi details. After a confirmed finish and a fresh identity check, Lumatess automatically saves and selects the verified Tittle and sends it one Lamp command for a soft green glow. If a step fails, follow the result in the app rather than repeating setup.
+
+Step-by-step guides: [Using Smart setup](docs/Lumatess-Smart-Setup-and-BSSID.md) · [Using AP setup to connect your Tittle](docs/Lumatess-AP-Setup.md).
 
 ## Future development plans
 
-- Android support for smart setup
 - Creating your own animations using an AI model, including new music visualizers
 - Playlists
 - A workaround to enable live weather updates
@@ -54,11 +69,15 @@ Visit [Lumatess Releases](https://github.com/systemrok/lumatess/releases) for Wi
 
 Report problems in the [issue tracker](https://github.com/systemrok/lumatess/issues). Include your platform, app version, and what happened.
 
-## Licenses
+## Licenses and credits
 
-Lumatess software: Copyright (c) 2026 systemrok. Licensed under the MIT License.
+Lumatess is a free, non-commercial community project. Lumatess software © 2026 systemrok is licensed under the [MIT License](LICENSE). Third-party software, data and artwork retain their own licenses and copyrights.
 
-Factory animations copyright 2016 SPIN-R Ltd.
+**Weather and location data.** The offline city picker uses [OpenWeather’s city list](https://bulk.openweathermap.org/sample/city.list.json.gz), reformatted and compressed for local search. State, province and region names are adapted from [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Lumatess matches these names to city records and flags places with identical names. Current weather is requested separately through the Tittle weather service.
+
+**Desktop software.** The Windows and macOS apps use [Electron](https://www.electronjs.org/), which includes Chromium, Node.js and FFmpeg. Electron is licensed under the [MIT License](https://github.com/electron/electron/blob/v45.6.1/LICENSE). The bundled FFmpeg library is covered by the GNU Lesser General Public License, version 2.1 or later. See the desktop distribution for license texts and third-party notices.
+
+**Factory animations.** Factory animations copyright 2016 SPIN-R Ltd.
 
 ## Disclaimer
 

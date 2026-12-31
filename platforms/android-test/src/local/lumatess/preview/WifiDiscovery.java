@@ -41,7 +41,25 @@ public final class WifiDiscovery {
     static List<String> discover(Activity activity, BooleanSupplier cancelled,String expectedLocal,java.util.Map<String,String[]> details) throws IOException {
         return discover(activity,cancelled,expectedLocal,details,null);
     }
-    static List<String> discover(Activity activity,BooleanSupplier cancelled,String expectedLocal,java.util.Map<String,String[]> details,java.util.Map<String,String> versions)throws IOException {
+    static List<String> discover(Activity activity,BooleanSupplier cancelled,String expectedLocal,java.util.Map<String,String[]> details,java.util.Map<String,TittleStatus.Reply> versions)throws IOException {
+        return discover(activity,cancelled,expectedLocal,details,versions,null);
+    }
+    // Continue authorizes one complete, pinned AP home scan without an address
+    // report. A Finish ACK changes the receipt, not the discovery policy.
+    static List<String> discoverForRecovery(Activity activity,BooleanSupplier cancelled,SmartWifi home,
+                                            ApHomeMatch rows)throws IOException {
+        return discover(activity,cancelled,home.local.getHostAddress(),rows,null,home);
+    }
+    private static List<String> discover(Activity activity,BooleanSupplier cancelled,String expectedLocal,
+                                 java.util.Map<String,String[]> details,java.util.Map<String,TittleStatus.Reply> versions,
+                                 SmartWifi home)throws IOException {
+        return discover(activity,cancelled,expectedLocal,details,versions,home,null);
+    }
+    static List<String> discover(Activity activity,BooleanSupplier cancelled,String expectedLocal,
+                                 java.util.Map<String,String[]> details,java.util.Map<String,TittleStatus.Reply> versions,
+                                 SmartWifi home,DiscoveryScan.Observer observer)throws IOException {
+        boolean requireComplete=home!=null;
+        if(requireComplete && versions!=null)throw new IOException("Unexpected inventory request.");
         DiscoveryScan.checkCancelled(cancelled);
         long deadline=SystemClock.elapsedRealtime()+DiscoveryScan.BUDGET_MS;
         try {
@@ -49,12 +67,20 @@ public final class WifiDiscovery {
             Network network=WifiPeer.select(cm);
             LinkProperties link=WifiPeer.link(cm,network);
             Endpoints io=new Endpoints(cm,network,link,WifiPeer.source(link));
+            if(versions!=null)io.observer=observer;
+            // Check the actual sending link against the verified home snapshot.
+            if(home!=null && (!home.network.equals(network) || !home.iface.equals(io.iface) ||
+               home.prefix!=io.prefix))throw new IOException("Home Wi-Fi changed.");
             // run owns and closes the transport, including after a partial open inside prepare().
             if(expectedLocal!=null && !expectedLocal.equals(io.local.getHostAddress()))throw new IOException("Wi-Fi interface changed.");
             if(versions!=null)return DiscoveryScan.inventory(io,io.local,io.prefix,cancelled,SystemClock::elapsedRealtime,deadline,details,versions,
                 (ip,ms)->TittleLink.exchange(cm,network,ip,TittlePackets.status(),29,System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(ms),
                     ()->{DiscoveryScan.checkCancelled(cancelled);io.verify();WifiPeer.require(cm,network,ip);}));
-            return DiscoveryScan.run(io,io.local,io.prefix,cancelled,SystemClock::elapsedRealtime,deadline,details);
+            List<String> found=DiscoveryScan.run(io,io.local,io.prefix,cancelled,SystemClock::elapsedRealtime,deadline,details,requireComplete);
+            if(requireComplete && details.isEmpty() && details instanceof ApHomeMatch && !((ApHomeMatch)details).conflicted()){
+                SetupLog.AP.record(io.hadCallbacks?SetupLog.Event.HOME_INVALID_REPLIES:SetupLog.Event.HOME_NO_RESPONSES);
+            }
+            return found;
         } catch (SecurityException denied) { throw new IOException("Wi-Fi discovery access was denied.",denied); }
     }
     private static final class Endpoints extends DiscoveryScan.Transport {
@@ -65,9 +91,15 @@ public final class WifiDiscovery {
         final int prefix;
         LinkProperties link;
         FileDescriptor udp, tcp;
+        boolean hadCallbacks;
         Endpoints(ConnectivityManager cm,Network network,LinkProperties link,LinkAddress addr) throws IOException {
             this.cm=cm; this.network=network; this.link=link; iface=link.getInterfaceName();
             local=addr.getAddress(); prefix=addr.getPrefixLength(); broadcast=DiscoveryScan.broadcastAddress(local,prefix);
+        }
+        @Override void summary(int sends,int callbacks,int rejected,boolean capped) {
+            hadCallbacks=callbacks>0;
+            SetupLog.AP.scan(sends,callbacks,rejected);
+            if(capped)SetupLog.AP.record(SetupLog.Event.HOME_SCAN_LIMIT);
         }
         @Override void verify() throws IOException {
             link=WifiPeer.link(cm,network);
@@ -116,6 +148,7 @@ public final class WifiDiscovery {
                     byte[] frame=new byte[DiscoveryScan.MAX_FRAME+1];
                     int n=Os.recvfrom(udp,frame,0,frame.length,0,peer);
                     return new DiscoveryScan.Callback(peer.getAddress()) {
+                        @Override boolean datagram(){return true;}
                         @Override int read(byte[] b,int at,int wait) {
                             if (at!=0 || n<=0) return -1;
                             System.arraycopy(frame,0,b,0,n); return n;

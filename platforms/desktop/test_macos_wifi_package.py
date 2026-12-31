@@ -11,10 +11,12 @@ class MacWifiPackage(unittest.TestCase):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as folder:
             package = Path(folder) / 'package.json'
-            for version in ('1.0.0-beta.1', '1.0.0-rc.38', '1.0.0'):
+            for version in ('1.0.0-beta.1', '1.0.0-rc.38', '1.0.0', '1.0.0-beta.3.rc.2'):
                 package.write_text(json.dumps({'version':version}))
                 self.assertEqual(mac.app_version(package), version)
-            for bad in ('1.0.0-beta.0', '1.0.0-beta.01', '1.0.0-beta.1/other'):
+            for bad in ('1.0.0-beta.0', '1.0.0-beta.01', '1.0.0-beta.1/other',
+                        '1.0.0-beta.3.rc.0', '1.0.0-beta.3.rc.02', '1.0.0-rc.1.rc.2',
+                        '1.0.0-beta.3.rc.2/other', '1.0.0-beta.3.rc.2.extra'):
                 package.write_text(json.dumps({'version':bad}))
                 with self.assertRaises(ValueError): mac.app_version(package)
         info = mac.app_info({}, '1.0.0-beta.1', 43)
@@ -68,7 +70,7 @@ class MacWifiPackage(unittest.TestCase):
         args = mac.wifi_compile_command(stage, app)
         self.assertEqual(args[:4], ['/usr/bin/xcrun','--sdk','macosx','clang'])
         self.assertCountEqual([args[i+1] for i,x in enumerate(args) if x=='-arch'], ['x86_64','arm64'])
-        self.assertCountEqual([args[i+1] for i,x in enumerate(args) if x=='-framework'], ['Foundation','CoreWLAN','CoreLocation'])
+        self.assertCountEqual([args[i+1] for i,x in enumerate(args) if x=='-framework'], ['Foundation','CoreWLAN','CoreLocation','SystemConfiguration','IOKit'])
         for flag in ['-fobjc-arc','-bundle','-mmacosx-version-min=13.0','-DNAPI_VERSION=8']:
             self.assertIn(flag,args)
         self.assertEqual(args[args.index('-undefined')+1],'dynamic_lookup')

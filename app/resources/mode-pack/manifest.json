@@ -151,6 +151,26 @@
       "version": 5,
       "size": 1288,
       "sha256": "f1a4ccca7a1ae2c683c566b85e94496ffb507fedbeb4e50a644e8d138d01423f"
+    },
+    {
+      "slug": "sound-terrain",
+      "mode": "music",
+      "collection": "new",
+      "firmware": "2.10",
+      "id": 27957,
+      "version": 34,
+      "size": 3984,
+      "sha256": "ab8fff712038321fb06cfecac074664f9ff4598e32fd534e4ebd570653382fe7"
+    },
+    {
+      "slug": "shockwave",
+      "mode": "music",
+      "collection": "new",
+      "firmware": "2.10",
+      "id": 27959,
+      "version": 6,
+      "size": 3984,
+      "sha256": "ef3372162a839ab8613bab0de5db8fc2db5aec6d9456f3864017fe9a83f72bce"
     }
   ]
 }
