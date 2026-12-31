@@ -18,10 +18,11 @@ Lumatess is an open source app for the [Tittle light](https://www.instagram.com/
 
 - Set up a new Tittle using wifi (Windows, Android and Mac only).
 - Discover and name Tittle on your network.
-- Select lamp mode, weather mode, 12 music visualizer modes and 7 clock modes with time sync.
-- View 138 original factory Tittle animations and 7 brand new animations.
+- Select lamp mode, weather mode and 7 clock modes with time sync.
+- 12 original music visualizers and 2 new visualizers
+- 138 original animations and 8 new animations.
 - Accurate animation previews based on a software emulation of the Tittle. 
-- Supports known Tittle firmware 2.5 and 2.10. 
+- Supports Tittle firmware 2.5 and 2.10. 
 
 ## Known limitations ##
 
