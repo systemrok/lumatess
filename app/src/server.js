@@ -1,5 +1,6 @@
 // Release entry point. Only the routes used by the shipped Lumatess are registered.
 import http from 'node:http';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildScene } from './studio-build.js';
@@ -8,11 +9,15 @@ import { createStudioSettings, directLocalRequest, publicSettings, readSettingsB
 import { createModeTrial, createDesktopModes, createBundledModes, createModeSelection, ModeTrialError } from './studio-mode-trial.js';
 import { createLibrary } from './studio-library.js';
 import { createSlotManager } from './studio-slots.js';
-import { createPlayer, handleDevicePlay } from './studio-device-play.js';
+import { createPlayer, handleDevicePlay, confirmedOriginalSlug } from './studio-device-play.js';
 import { createDeviceOperations, DeviceError } from './rc-device.js';
+import { createPhysicalRename } from './physical-rename.js';
 import { createSavedStore, SavedInputError } from './rc-saved.js';
 import { serveStatic } from './rc-static.js';
 import { createSetupSession, SetupError } from './setup-session.js';
+import { readWindowsWifiPresence } from './lan-adapters.js';
+import { hostedLogStartup, prepareReceivedAction, runHostedAction, unobserved } from './hosted-log.js';
+import { createSetupNetworkLog, publicServerEnvironment, notePlaybackRequest, notePlaybackResult, resolveProbePlayback } from './network-log.js';
 import { createWeather, weatherCities, WeatherError } from './studio-weather.js';
 
 const methods = new Map(Object.entries({
@@ -21,19 +26,20 @@ const methods = new Map(Object.entries({
   '/api/studio/revise':['POST'], '/api/studio/build':['POST'], '/api/studio/device/play':['POST'],
   '/api/interfaces':['GET'], '/api/scan':['POST'], '/api/probe':['POST'], '/api/light':['POST'], '/api/off':['POST'],
   '/api/studio/scenes':['GET','POST'], '/api/studio/modes':['GET'], '/api/studio/modes/start':['POST'],
-  '/api/saved-tittles':['GET','POST','PATCH','DELETE'],
+  '/api/rename':['POST'],
+  '/api/saved-tittles':['GET','POST','DELETE'],
   '/api/studio/weather/cities':['GET'], '/api/studio/weather/current':['GET'], '/api/studio/weather/start':['POST'],
 }));
 const settingsRoutes = new Set(['/api/studio/settings', '/api/studio/model/test', '/api/studio/model/list']);
 const sceneRoutes = new Set(['/api/studio/build', '/api/studio/revise']);
-function studioOrigin(req, {configuredOnly = false} = {}) {
+const packageInfo=createRequire(import.meta.url)('../../package.json');
+function studioOrigin(req, {configuredOnly = false, configured=process.env.LUMATESS_PUBLIC_ORIGIN} = {}) {
   if (req.rawHeaders.filter((v,i) => !(i%2) && v.toLowerCase() === 'host').length !== 1) return false;
   if (req.headers['sec-fetch-site'] && !['none','same-origin'].includes(req.headers['sec-fetch-site'])) return false;
   const host = String(req.headers.host || '').toLowerCase();
   const origin = req.headers.origin;
   if (!configuredOnly && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host) &&
       (!origin || origin === `http://${host}` || origin === `https://${host}`)) return true;
-  const configured = process.env.LUMATESS_PUBLIC_ORIGIN;
   if (!configured) return false;
   try {
     const url = new URL(configured);
@@ -64,10 +70,13 @@ async function readObject(req, limit) {
   } catch { throw new InputError('Send a valid JSON object.'); }
 }
 
-export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fileURLToPath(new URL('../data/', import.meta.url)), deviceProtocol, managedPool, desktopModes=false, desktopPlatform, modeOptions, playbackOptions, authorizeClient, setupOptions, weatherOptions} = {}) {
+export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fileURLToPath(new URL('../data/', import.meta.url)), deviceProtocol, renameConnect, managedPool, desktopModes=false, desktopPlatform, desktopStartup, modeOptions, playbackOptions, authorizeClient, setupOptions, weatherOptions} = {}) {
+  const {version,buildNumber}=packageInfo;
+  const candidate=typeof version==='string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}-(?:beta\.\d{1,3}\.)?rc\.[1-9]\d{0,2}$/.test(version) && Number.isSafeInteger(buildNumber) && buildNumber>=0;
   const weather=createWeather(weatherOptions);
   const settings = createStudioSettings(dataDir);
   const saved = createSavedStore(dataDir);
+  const rename = createPhysicalRename(renameConnect);
   const library=createLibrary(dataDir);
   const slots=createSlotManager(dataDir,{pool:managedPool});
   const player=createPlayer({...playbackOptions,library,slots});
@@ -76,6 +85,7 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
   const legacyEnv=['LUMATESS_ENABLE_MODE_TRIAL','LUMATESS_MODE_ASSET_DIR','LUMATESS_ENABLE_CLOCK_CACHE_FILL']
     .some(key=>Object.hasOwn(process.env,key));
   const bundled=modeOptions===undefined ? (desktopModes || !legacyEnv) : modeOptions.bundled===true;
+  const serverEnvironment=!desktopModes && !setupOptions && !authorizeClient ? publicServerEnvironment(bundled) : null;
   const modes=bundled ? createBundledModes(modeOptions) : desktopModes ? createDesktopModes(modeOptions) : createModeTrial(modeOptions);
   const selection=modes.withSelection ? modes : createModeSelection();
   const device=createDeviceOperations(deviceProtocol,undefined,modes.probe ? modeOptions?.neighbor : undefined);
@@ -84,10 +94,25 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
   const macWifiAutofill=desktopModes && desktopPlatform==='darwin' && setupOptions?.host==='mac' &&
     typeof setupOptions.macWifiAutofill==='function' && typeof authorizeClient==='function';
   const winAPPrepare=smartReceiverCheck && setupOptions.smartOnly!==true;
-  const setup=setupOptions && typeof authorizeClient==='function' ? createSetupSession({interfaces:async()=>(await device('/api/interfaces')).interfaces,...setupOptions,
-    smartReceiverCheck,winAPPrepare,listSaved:()=>saved('GET'),saveDevice:entry=>saved('POST',entry)}) : null;
+  let wifiPresencePending;
+  const delayedFacts=desktopModes && typeof desktopStartup?.then==='function'
+    ? Promise.resolve(desktopStartup).catch(()=>({})) : null;
+  const networkLog=setupOptions && typeof authorizeClient==='function' ? createSetupNetworkLog(desktopPlatform,undefined,
+    {desktop:delayedFacts?{}:desktopModes?desktopStartup:undefined,bundled,winAPPrepare,macWifiAutofill}) : null;
+  const setup=desktopModes && ['win32','darwin'].includes(desktopPlatform) && setupOptions && typeof authorizeClient==='function' ? createSetupSession({interfaces:async()=>(await device('/api/interfaces')).interfaces,...setupOptions,
+    beginSetup:networkLog?.beginSetup,onAPNetworkEvent:networkLog?.recordAP,smartReceiverCheck,macWiredReceiver:macWifiAutofill,winAPPrepare}) : null;
   let testing = false, revising = false, scanning = false;
-  const server=http.createServer(async (req, res) => {
+  // Different peers may rename concurrently; discovery and setup need all of them idle.
+  let activeRenames = 0;
+  // This hosted service is behind the machine-local trusted ingress. Never
+  // substitute forwarded headers for the socket peer or a secondary authority.
+  const hostedLogPermitted=req=>!desktopModes && !setupOptions && !authorizeClient &&
+    process.env.LUMATESS_ENABLE_LAN_LOGS==='1' && process.env.LUMATESS_ENABLE_ORIGIN_SETTINGS==='1' &&
+    ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress) &&
+    (req.method==='GET' || req.method==='HEAD' || Boolean(req.headers.origin)) &&
+    studioOrigin(req,{configuredOnly:true});
+  const prepareDeviceAction=desktopModes || setupOptions || authorizeClient ? ()=>unobserved : prepareReceivedAction;
+  const handleRequest=async (req,res)=> {
     // Includes rejections at the HTTP/session gates, before the device operation runs.
     if (['/api/light','/api/off'].includes(req.url.split('?')[0])) res.lightOutcome='not-sent';
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -98,35 +123,73 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
       // Exact origin-form paths; do not normalize percent escapes or dot segments
       // into an allowed name. Static cache-busting queries are harmless.
       const route = req.url.split('?')[0];
+      const visit=setup && req.headers['x-lumatess-visit'];
       if (!route.startsWith('/') || route.startsWith('//')) return json(res, 404, {error:'Not found.'});
+      if (networkLog && desktopModes && req.method==='POST' && req.socket && directLocalRequest(req)) networkLog.beginAction(route,res);
+      const pickerLogging=networkLog && desktopModes && setupOptions.smartOnly!==true && req.socket && directLocalRequest(req);
+
+      if(route==='/api/logs/startup' || route==='/hosted-logs.js') {
+        if(!hostedLogPermitted(req))return json(res,403,{error:'LAN logs are not enabled for this address.'});
+        if(route==='/api/logs/startup') {
+          if(req.url!==route)return json(res,404,{error:'Not found.'});
+          if(req.method!=='GET'){res.setHeader('Allow','GET');return json(res,405,{error:'Use GET.'});}
+          return json(res,200,hostedLogStartup(bundled));
+        }
+      }
       if (!route.startsWith('/api/')) return await serveStatic(req, res, route, desktopModes ? desktopPlatform : undefined);
       if(route.startsWith('/api/setup/')){
         const action=route.slice('/api/setup/'.length);
-        if(!studioOrigin(req))return json(res,403,{error:'Origin not permitted.'});
+        if(setup && action==='ap-rejoin' && !visit)return json(res,403,{error:'No native setup visit.'});
+        if(setup && ['ap-return','claim-device'].includes(action) && !visit)return json(res,403,{error:'No native setup visit.'});
+        if(!studioOrigin(req) || (setup && !directLocalRequest(req)))return json(res,403,{error:'Origin not permitted.'});
+        if(action==='network-log' && setup && setupOptions.smartOnly!==true){
+          if(!directLocalRequest(req))return json(res,403,{error:'Local setup only.'});
+          if(req.url!==route || req.method!=='GET')return json(res,400,{error:'Read-only setup log.'});
+          return json(res,200,networkLog.snapshot(await delayedFacts));
+        }
         const macWindow=macWifiAutofill && directLocalRequest(req) && req.headers.host===`127.0.0.1:${req.socket.localPort}`;
-        if(action==='capabilities' && req.url===route && req.method==='GET')return json(res,200,{enabled:Boolean(setup),...(macWindow?{macWifiAutofill:true}:{}),...(winAPPrepare?{winAPPrepare:true,winAPPreflight:true}:{}),...(smartReceiverCheck?{smartReceiverCheck:true}:{}),...(setup && setupOptions.smartOnly===true ? {methods:['smart']} : setup && setupOptions.host==='mac' ? {host:'mac',methods:['ap','smart']} : {})});
-        const winAPCheck=action==='ap-preflight' || action==='ap-prepare';
+        if(action==='capabilities' && req.url===route && req.method==='GET')return json(res,200,{enabled:Boolean(setup),...(desktopModes && setup && setupOptions.smartOnly!==true && req.socket && directLocalRequest(req)?{networkLog:true}:{}),...(macWindow?{macWifiAutofill:true}:{}),...(winAPPrepare?{winAPPrepare:true,winAPPreflight:true}:{}),...(smartReceiverCheck?{smartReceiverCheck:true}:{}),...(setup && setupOptions.smartOnly===true ? {methods:['smart']} : setup && setupOptions.host==='mac' ? {host:'mac',methods:['ap','smart']} : {})});
+        if(action==='ap-wifi-presence' && winAPPrepare && req.url===route && req.method==='GET'){
+          // Don't delay startup or cache a negative result across USB adapter changes.
+          wifiPresencePending??=Promise.resolve().then(setupOptions.readWifiPresence ?? readWindowsWifiPresence)
+            .catch(()=>undefined).finally(()=>{wifiPresencePending=undefined;});
+          const apWifiAvailable=await wifiPresencePending;
+          return json(res,200,typeof apWifiAvailable==='boolean'?{apWifiAvailable}:{});
+        }
+        const winAPCheck=action==='ap-entry' || action==='ap-preflight' || action==='ap-prepare';
         if(action==='mac-wifi-autofill' && macWifiAutofill && !macWindow)return json(res,403,{error:'Open this service in Lumatess.'});
-        if(!setup || (action==='mac-wifi-autofill' && !macWindow) || (winAPCheck && !winAPPrepare) || (action==='smart-prepare' && !smartReceiverCheck) || !['ap-preflight','ap-prepare','ap-check','ap-purple','ap-find','ap-choose','smart-networks','mac-wifi-autofill','smart-prepare','start','status','cancel'].includes(action))return json(res,404,{error:'Setup unavailable.'});
+        if(action==='smart-radios' && !(smartReceiverCheck || macWindow))return json(res,404,{error:'Setup unavailable.'});
+        if(action==='ap-names' && !(winAPPrepare || macWindow))return json(res,404,{error:'Setup unavailable.'});
+        if(!setup || (action==='mac-wifi-autofill' && !macWindow) || (winAPCheck && !winAPPrepare) || (action==='smart-prepare' && !smartReceiverCheck && !macWindow) || !['ap-entry','ap-home-hint','ap-names','ap-preflight','ap-prepare','ap-check','ap-purple','ap-rejoin','ap-return','claim-device','smart-networks','smart-radios','picker-log','mac-wifi-autofill','smart-prepare','start','status','cancel'].includes(action))return json(res,404,{error:'Setup unavailable.'});
+        if(action==='picker-log' && !pickerLogging)return json(res,404,{error:'Log unavailable.'});
         const read=['ap-check','smart-networks','status'].includes(action);
         if(req.method!==(read?'GET':'POST'))return json(res,405,{error:'Method not permitted.'});
         if(action==='status'?!/^\/api\/setup\/status\?id=[\da-f-]{36}$/.test(req.url):req.url!==route)return json(res,400,{error:'Invalid setup URL.'});
         if(!read && req.headers.origin!==`http://${req.headers.host}`)return json(res,403,{error:'A matching Origin is required.'});
         if(!read && req.headers['content-type']?.split(';')[0].trim().toLowerCase()!=='application/json')return json(res,415,{error:'Send application/json.'});
         const payload=read?{id:req.url.split('?id=')[1]}:await readObject(req,2048);
+        if(action==='picker-log')return networkLog.recordPicker(payload)?json(res,200,{ok:true}):json(res,400,{error:'Invalid picker event.'});
+        if(action==='smart-networks' && pickerLogging){
+          const data=await setup.handle(action,payload);return json(res,200,{...data,pickerLog:networkLog.offerPicker('Smart setup',data.networks)});
+        }
         if(action==='mac-wifi-autofill'){
           if(Object.keys(payload).length)return json(res,400,{error:'Send an empty JSON object.'});
           let state;
           try{state=await setupOptions.macWifiAutofill();}catch{/* No native error details leave this process. */}
-          return json(res,200,{state:['allowed','undecided','denied','restricted','disabled'].includes(state)?state:'unavailable'});
+          if(!['allowed','undecided','denied','restricted','disabled'].includes(state))state='unavailable';
+          networkLog.beginSetup('mac')(state);
+          return json(res,200,{state});
         }
         if(setupOptions.smartOnly===true && (action.startsWith('ap-') || action==='start' && payload.method!=='smart'))return json(res,404,{error:'Setup method unavailable.'});
-        if((winAPCheck || ['start','ap-purple','ap-find','ap-choose','smart-prepare'].includes(action)) && scanning)return json(res,409,{error:'Wait for device discovery to finish.'});
-        if(winAPCheck || ['smart-prepare','ap-find','ap-choose'].includes(action)){
+        if(winAPCheck || ['start','ap-purple','ap-rejoin','ap-return','claim-device','smart-prepare'].includes(action)){
+          if(scanning)return json(res,409,{error:'Wait for device discovery to finish.'});
+          if(activeRenames)return json(res,409,{error:'Wait for Tittle renaming to finish.'});
+        }
+        if(winAPCheck || action==='ap-check' || action==='ap-names' || action==='ap-home-hint' || action==='smart-radios' || ['smart-prepare','ap-rejoin','ap-return','claim-device'].includes(action)){
           if(res.destroyed)return;
           const controller=new AbortController(),abort=()=>controller.abort();
           res.once('close',abort);
-          try{return json(res,200,await setup.handle(action,payload,controller.signal));}
+          try{return json(res,200,await setup.handle(action,payload,controller.signal,visit));}
           finally{res.off('close',abort);}
         }
         return json(res,action==='start'?202:200,await setup.handle(action,payload));
@@ -136,7 +199,8 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
       if (route === '/api/studio/device/play') {
         const configuredPlayback = process.env.LUMATESS_ENABLE_ORIGIN_PLAYBACK === '1' &&
           Boolean(req.headers.origin) && studioOrigin(req, {configuredOnly:true});
-        return await handleDevicePlay(req, res, configuredPlayback, player);
+        const dispatch=configuredPlayback || directLocalRequest(req) ? prepareDeviceAction(req,res) : unobserved;
+        return await handleDevicePlay(req, res, configuredPlayback, (body,live)=>dispatch(()=>{setup?.interrupt();return player(body,live);}));
       }
       const managesSettings = settingsRoutes.has(route);
       const allowSettings = () => directLocalRequest(req) || (
@@ -148,20 +212,51 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
       if (!allowed.includes(req.method)) {
         res.setHeader('Allow', allowed.join(', ')); return json(res, 405, {error:`Use ${allowed.join(' or ')}.`});
       }
+      const weatherStart=route==='/api/studio/weather/start', presetStart=route==='/api/studio/modes/start';
+      const renameAllowed=route==='/api/rename' && req.headers.origin && (directLocalRequest(req) ||
+        (!desktopModes && process.env.LUMATESS_ENABLE_ORIGIN_PLAYBACK==='1' && studioOrigin(req,{configuredOnly:true})));
+      const playbackAllowed=!(weatherStart || presetStart) || (req.headers.origin && (directLocalRequest(req) ||
+        (process.env.LUMATESS_ENABLE_ORIGIN_PLAYBACK==='1' && studioOrigin(req,{configuredOnly:true}))));
+      const dispatch=(route==='/api/rename' ? renameAllowed : playbackAllowed) ? prepareDeviceAction(req,res) : unobserved;
       if (req.method !== 'GET' && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json')
         return json(res, 415, {error:'Send application/json.'});
-      if(weatherRead){const raw=req.url.slice(route.length);return json(res,200,await (route.endsWith('/cities')?weatherCities(raw):weather.current(raw)));}
-      const weatherStart=route==='/api/studio/weather/start';
+      if(route==='/api/rename'){
+        if(!renameAllowed)
+          return json(res,403,{error:'Open Lumatess locally or use an enabled playback origin to rename a Tittle.'});
+        const body=await readObject(req,512);
+        if(res.destroyed)return;
+        if(scanning || setup?.busy())return json(res,409,{error:'Wait for discovery or setup to finish. No rename sent.'});
+        const controller=new AbortController(),abort=()=>controller.abort();
+        res.once('close',abort);
+        setup?.interrupt();activeRenames++;
+        try{return json(res,200,await dispatch(()=>rename(body,controller.signal)));}
+        finally{activeRenames--;res.off('close',abort);}
+      }
+      // Bind diagnostics to this request, never the latest selected city or a shared Web log.
+      const recordWeather=event=>{
+        if(desktopModes){
+          if(networkLog && directLocalRequest(req))networkLog.recordWeather(event);
+        }else if(!res.destroyed && !res.headersSent){
+          res.setHeader('X-Lumatess-Weather',encodeURIComponent(JSON.stringify(event)));
+        }
+      };
+      if(weatherRead){const raw=req.url.slice(route.length);return json(res,200,await (route.endsWith('/cities')?weatherCities(raw):weather.current(raw,recordWeather)));}
       if (desktopModes && (weatherStart || route==='/api/probe' || route.startsWith('/api/studio/modes')) && (!directLocalRequest(req) || (req.method!=='GET' && !req.headers.origin)))
         return json(res,403,{error:'Open the local desktop window to use this operation.'});
       if (route === '/api/studio/modes') return json(res,200,await modes.list());
-      if (weatherStart || route === '/api/studio/modes/start') {
-        if (!req.headers.origin || !(directLocalRequest(req) ||
-            (process.env.LUMATESS_ENABLE_ORIGIN_PLAYBACK==='1' && studioOrigin(req,{configuredOnly:true}))))
+      if (weatherStart || presetStart) {
+        if (!playbackAllowed)
           return json(res,403,{error:'A matching, enabled playback Origin is required.'});
         const body=await readObject(req,1024);
         if(res.destroyed)return;
-        try {return json(res,200,weatherStart ? await weather.start(body,selection,()=>!res.destroyed) : await modes.start(body));}
+        try {return json(res,200,await dispatch(async()=>{
+          setup?.interrupt();
+          if (weatherStart) return weather.start(body,selection,()=>!res.destroyed,recordWeather);
+          notePlaybackRequest(body);
+          const result=await modes.start(body,()=>!res.destroyed);
+          notePlaybackResult(result);
+          return result;
+        }));}
         catch(e){if(!(e instanceof ModeTrialError || e instanceof WeatherError))throw e;
           return json(res,e.status,{ok:false,[weatherStart?'weatherAckVerified':'modeAckVerified']:false,code:e.code,error:e.message});}
       }
@@ -191,15 +286,45 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
       }
       const body = req.method === 'GET' ? undefined : await readObject(req, sceneRoutes.has(route) ? 96*1024 : 16*1024);
       if (route === '/api/saved-tittles') {
-        const tittles=await saved(req.method,body);
+        if(visit && (!directLocalRequest(req) || (req.method==='POST' && req.headers.origin!==`http://${req.headers.host}`)))
+          return json(res,403,{error:'Local setup only.'});
+        if(req.method==='DELETE')setup?.interrupt();
+        const guard=req.method==='POST'?setup?.saveGuard(visit,body,()=>!res.destroyed):undefined;
+        let tittles;
+        try {tittles=await saved(req.method,body,guard);}
+        catch(error){guard?.trace('save-failed');throw error;}
+        guard?.trace('saved');
         if(req.method==='DELETE')selection.forget(body.ipAddress);
         return json(res,200,{ok:true,tittles});
       }
+      if ((route==='/api/probe' || route==='/api/light') && Object.hasOwn(body,'setupDevice')) {
+        // Never fall through to the ordinary, unbound LAN operation, even on Web.
+        if(!setup || !visit || !directLocalRequest(req) || req.headers.origin!==`http://${req.headers.host}`)
+          return json(res,403,{error:'Native setup visit required.'});
+        if(res.destroyed)return;
+        if(scanning || activeRenames){setup.interrupt();return json(res,409,{error:'Device operation in progress.'});}
+        const controller=new AbortController(),abort=()=>controller.abort();
+        res.once('close',abort);
+        try{return json(res,200,await setup.followup(route,body,visit,controller.signal,selection,saved,phase=>{res.lightOutcome=phase;}));}
+        finally{res.off('close',abort);}
+      }
       if (!sceneRoutes.has(route)) {
-        if(route==='/api/scan' && (scanning || setup?.busy()))return json(res,409,{error:'Discovery or setup already running.'});
-        if(route==='/api/scan')scanning=true;
+        if(['/api/probe','/api/scan','/api/off','/api/light'].includes(route))setup?.interrupt();
+        if(route==='/api/scan'){
+          if(activeRenames)return json(res,409,{error:'Wait for Tittle renaming to finish.'});
+          if(scanning || setup?.busy())return json(res,409,{error:'Discovery or setup already running.'});
+          scanning=true;
+        }
         try {
-          const result=route==='/api/probe' ? await selection.probe(body.ip,()=>device(route,body)) : await device(route,body,phase=>{res.lightOutcome=phase;});
+          const result=await dispatch(()=>{
+            if (route!=='/api/probe') return device(route,body,phase=>{res.lightOutcome=phase;});
+            return selection.probe(body.ip,()=>device(route,body)).then(async response=>{
+              await resolveProbePlayback(response.device,(...args)=>confirmedOriginalSlug(slots,...args));
+              return response;
+            });
+          });
+          if(route==='/api/interfaces' && serverEnvironment)result.serverEnvironment=serverEnvironment;
+          if(route==='/api/interfaces' && pickerLogging)result.pickerLog=networkLog.offerPicker('Discover',result.interfaces);
           if(route==='/api/scan')modes.scanned?.(result.devices);
           return json(res,200,result);
         }
@@ -234,6 +359,17 @@ export function createStudioServer({dataDir = process.env.TITTLE_DATA_DIR || fil
       }
       return json(res, 500, {error:'Unable to complete Lumatess request. Check the server data directory.'});
     }
+  };
+  const server=http.createServer((req,res)=>{
+    // Strip optional byte consent BEFORE a hosted recorder or deferred device sink is created.
+    if(!candidate){
+      delete req.headers['x-lumatess-probe-reply'];
+      delete req.headers['x-lumatess-receive-bytes'];
+      if(req.headers['x-lumatess-log']==='reply')req.headers['x-lumatess-log']='events';
+    }
+    if(networkLog)return networkLog.run(req.url.split('?')[0],()=>handleRequest(req,res));
+    if(desktopModes || setupOptions || authorizeClient)return handleRequest(req,res);
+    return runHostedAction(req,res,hostedLogPermitted,handleRequest);
   });
   server.on('close',()=>setup?.close());
   return server;

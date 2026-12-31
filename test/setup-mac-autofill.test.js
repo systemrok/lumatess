@@ -25,8 +25,8 @@ async function fixture(t,setupOptions={},overrides={}) {
 test('only a dedicated Mac POST requests authorization; capabilities, AP and inventory are passive',async t=>{
   let calls=0;
   const {send,post}=await fixture(t,{macWifiAutofill:async()=>{calls++;return 'allowed';}});
-  assert.deepEqual(await send('capabilities'),[200,{enabled:true,host:'mac',methods:['ap','smart'],macWifiAutofill:true}]);
-  assert.deepEqual(await send('smart-networks'),[200,{networks:[]}]);
+  assert.deepEqual(await send('capabilities'),[200,{enabled:true,host:'mac',methods:['ap','smart'],macWifiAutofill:true,networkLog:true}]);
+  const [status,data]=await send('smart-networks');assert.equal(status,200);assert.deepEqual(data.networks,[]);assert.ok(Number.isSafeInteger(data.pickerLog));
   assert.deepEqual(await send('ap-check'),[200,{ready:false}]);
   assert.equal(calls,0);
   assert.deepEqual(await post(),[200,{state:'allowed'}]);assert.equal(calls,1);

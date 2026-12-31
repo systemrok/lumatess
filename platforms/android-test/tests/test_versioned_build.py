@@ -45,9 +45,9 @@ class VersionedBuild(unittest.TestCase):
     def test_repository_manifest_tracks_package(self):
         manifest = ET.parse(ANDROID / 'AndroidManifest.xml').getroot()
         self.assertEqual(manifest.get(ATTR + 'versionName'), json.loads((ANDROID.parents[1] / 'package.json').read_bytes())['version'])
-        self.assertEqual(manifest.get(ATTR + 'versionName'), '1.0.0-beta.2')
-        self.assertEqual(manifest.get(ATTR + 'versionCode'), '49')  # follows both 47 siblings and combined 48
-        self.assertEqual(json.loads((ANDROID.parents[1] / 'package.json').read_bytes())['buildNumber'], 47)  # retained desktop set
+        self.assertEqual(manifest.get(ATTR + 'versionName'), '1.0.0')
+        self.assertEqual(manifest.get(ATTR + 'versionCode'), '118')
+        self.assertEqual(json.loads((ANDROID.parents[1] / 'package.json').read_bytes())['buildNumber'], 118)
         self.assertEqual(manifest.get('package'), 'local.lumatess.preview')
 
     def test_transfer_zip_preserves_both_root_files(self):

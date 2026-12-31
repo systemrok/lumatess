@@ -1,3 +1,4 @@
+import { installLocalLogs } from './local-logs.js';
 import { parseScene } from './scene-engine.js';
 import { mountDevice, mountHeaderStatus } from './studio-device.js';
 import { createAnimationPicker, mountFactory } from './studio-factory.js';
@@ -160,7 +161,25 @@ function mountPasswordEcho(doc) {
   doc.defaultView.addEventListener('pagehide',clear);
 }
 
-function startStudio() {
+export function completionHost({edition,origin,path,main,preload,standalone,bridge,pinned}) {
+  if (main !== true || pinned) return null;
+  if (['windows','macos'].includes(edition) && origin === 'http://127.0.0.1:45177' && path === '/' && preload === true) return 'desktop';
+  if (edition === 'android' && origin === 'https://offline.lumatess.invalid' && path === '/studio.html' &&
+      standalone === true && bridge === true) return 'android';
+  return null;
+}
+
+function startStudio(hostedLogs,openTools) {
+  const localLogs = hostedLogs ? undefined : installLocalLogs(document);
+  const edition = document.documentElement.dataset;
+  const host = () => completionHost({edition:edition.helpEdition, origin:location.origin, path:location.pathname,
+    main:window.top === window, pinned:Boolean(window.LumatessLanServer), standalone:edition.androidStandalone === 'true',
+    bridge:typeof window.AndroidStudio?.request === 'function', preload:typeof window.lumatessSmartVisit?.begin === 'function'});
+  const nativeHost = host();
+  // Set synchronously by the standalone adapter only for the new return shell.
+  // Suppress the ordinary candidate probe, not inventory hydration. The marker
+  // itself is never selection proof and cannot trigger completion.
+  const handoff = nativeHost === 'android' && edition.androidSetupPending === 'true';
   mountPasswordEcho(document);
   const $ = id => document.getElementById(id);
   const headerStatus=mountHeaderStatus(document);
@@ -191,13 +210,55 @@ function startStudio() {
     if(libraryView==='factory') originalsLibrary?.hide(); else factoryLibrary?.hide();
     void showGallery();
   };
-  const control=mountControl($('control'),{getDevice:getTarget,headerStatus,onModeChange:mode=>{
+  const control=mountControl($('control'),{getDevice:getTarget,onWeatherObservation:localLogs?.weather,invalidateIdleSelection:d=>deviceTools.invalidateIdleSelection(d),headerStatus,onModeChange:mode=>{
     location.hash=mode;navigate();
   }});
   function refreshDevice() {
     control.refreshDevice(); picker.refreshTarget();
   }
-  deviceTools=mountDevice($('device-tools'),refreshDevice,$('active-device'),headerStatus);refreshDevice();
+  deviceTools=mountDevice($('device-tools'),refreshDevice,$('active-device'),headerStatus,hostedLogs,localLogs,handoff);refreshDevice();
+  if (nativeHost) {
+    let available = handoff, dialog, visit = 0;
+    const visible = () => document.visibilityState === 'visible' && host() === nativeHost &&
+      (nativeHost === 'android' ? route === 'lamp' && (!location.hash || location.hash === '#lamp') :
+        route === 'settings' && location.hash === '#settings' && dialog?.open && dialog === $('setup-wizard'));
+    const cancel = (reason = null) => { available = false; deviceTools.cancelSetup(reason); return 'ok'; };
+    window.lumatessCancelSetup = cancel;
+    window.lumatessBeginSetup = note => {
+      ++visit;
+      const eligible = nativeHost === 'desktop' || available;
+      cancel();
+      if (!eligible) return 'stale';
+      dialog = $('setup-wizard');
+      if (!visible()) return 'stale';
+      return deviceTools.beginSetup(control.commandEpoch(),nativeHost === 'android' ? code => localLogs?.setupHandoff?.(code) : note);
+    };
+    window.lumatessCompleteSetup = async (device,recovery=false) => {
+      const owner = visit;
+      const nativeRecovery = nativeHost === 'android' && recovery === true;
+      const result = await deviceTools.completeSetup(device,nativeHost,visible,control,nativeRecovery);
+      if (owner !== visit || !visible()) return 'stale';
+      if (result === 'ok' && nativeHost === 'desktop') {
+        // Done only changes the panel. Never issue another command on close.
+        const epoch = control.commandEpoch();
+        dialog.addEventListener('close', () => {
+          if (owner === visit && !dialog.open && !document.hidden && route === 'settings' &&
+              location.hash === '#settings' && epoch === control.commandEpoch()) location.hash = 'lamp';
+        }, {once:true});
+      }
+      return result;
+    };
+    const leave = reason => { ++visit; cancel(reason); };
+    window.addEventListener('pagehide',()=>leave('handoff-hidden'));
+    window.addEventListener('hashchange',()=>leave('handoff-route'));
+    document.addEventListener('visibilitychange', () => {
+      // Only the explicit, bounded AP home-network trip may pause. Page
+      // changes and hiding during a claim still revoke the original permit.
+      const expectedReturn = nativeHost === 'desktop' && route === 'settings' && location.hash === '#settings' &&
+        dialog?.open && dialog === $('setup-wizard') && dialog.dataset.apReturn === 'waiting';
+      if (document.hidden && !expectedReturn) leave('handoff-hidden');
+    });
+  }
   function navigate() {
     const hash=location.hash.slice(1);
     const requested=hash==='device'?'settings':hash==='library'?'animation':hash;
@@ -206,12 +267,14 @@ function startStudio() {
     if(hash && next!==hash) history.replaceState(null,'','#'+next);
     if(route===next) return;
     const previous=route;route=next;
+    localLogs?.view(next);
     const settings=next==='settings';
     if(previous==='animation') {picker.leave();factoryLibrary?.hide();originalsLibrary?.hide();}
     $('device').hidden=!settings;$('control').hidden=settings;
     control.selectMode(next);
     document.title=`Lumatess · ${$('tab-'+next).textContent.trim()}`;
     if(settings) {
+      openTools?.();
       control.hide();void deviceTools.show().catch(err=>{if(route==='settings')say(err.message);});
     } else {
       if(previous===null || previous==='settings')void control.show();
@@ -221,6 +284,7 @@ function startStudio() {
   }
   window.addEventListener('hashchange', navigate);
   navigate();
+  deviceTools.ready.then(() => window.setTimeout(control.warmPosters,350));
   const loading = $('studio-loading');
   if (loading) deviceTools.ready.then(() => {
     for (const part of document.querySelectorAll('[data-studio-pending]')) part.hidden = false;
@@ -228,4 +292,30 @@ function startStudio() {
   });
 }
 
-if (typeof document !== 'undefined') startStudio();
+if (typeof document !== 'undefined') {
+  // Complete capability discovery before any restored-device probe or Settings action.
+  let hostedLogs;
+  if (location.origin === document.documentElement.dataset.hostedLogOrigin) {
+    try { hostedLogs = await (await import('./hosted-logs.js')).installHostedLogs(document); }
+    catch { /* Logs are optional; a failed capability read must not disable Studio. */ }
+  }
+  // Desktop-only bootstrap: collect early page events even if Settings stays closed.
+  let openTools;
+  if (['windows','macos'].includes(document.documentElement.dataset.helpEdition)) {
+    const {desktopTimeline}=await import('./mode-log-fields.js');
+    const timeline=desktopTimeline(document);
+    timeline.capabilities=fetch('api/setup/capabilities',{
+      mode:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)
+    }).then(requireOK).then(response=>response.json()).catch(()=>null);
+    let loading;
+    openTools=()=>loading ??= timeline.capabilities.then(caps=>{
+      if (caps?.enabled===true && caps.ok!==false) return import('./setup-wizard.js');
+    }).catch(()=>{
+      const notice=document.createElement('p');
+      notice.setAttribute('role','status');
+      notice.textContent='Desktop tools could not load. Reopen Lumatess.';
+      document.querySelector('#device')?.append(notice);
+    });
+  }
+  startStudio(hostedLogs,openTools);
+}

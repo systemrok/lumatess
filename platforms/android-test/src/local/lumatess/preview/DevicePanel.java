@@ -126,22 +126,11 @@ public final class DevicePanel extends ScrollView {
             label(savedList,name,18,FG);
             label(savedList,host,16,MUTED);
             button(savedList,"Use device",v -> { address.setText(host); startCheck(); smoothScrollTo(0,0); }).setContentDescription("Use device " + name + " at " + host);
-            button(savedList,"Rename",v -> rename(host,name)).setContentDescription("Rename " + name + " at " + host);
+
             button(savedList,"Remove",v -> forget(host,name)).setContentDescription("Remove " + name + " at " + host);
         }
     }
-    private void rename(String host,String name) {
-        cancelPending();
-        EditText input = new EditText(activity); input.setSingleLine(true); input.setText(name); input.selectAll();
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(SavedDevices.MAX_NAME)});
-        dialog = new AlertDialog.Builder(activity).setTitle("Rename " + host).setView(input)
-                .setNegativeButton("Cancel",null).setPositiveButton("Save",null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (!visible()) return;
-            if (!devices.rename(host,input.getText().toString())) { input.setError("Enter a printable name."); return; }
-            persist(); dialog.dismiss();
-        });
-    }
+
     private void forget(String host,String name) {
         cancelPending();
         dialog = new AlertDialog.Builder(activity).setTitle("Remove " + name + "?")
@@ -183,6 +172,8 @@ public final class DevicePanel extends ScrollView {
                 network.bindSocket(socket); // fails closed; no process-wide binding or default socket fallback
                 socket.bind(new InetSocketAddress(local,0));
                 socket.connect(new InetSocketAddress(target,TittleStatus.PORT),TittleStatus.remaining(deadline));
+                TittleStatus.awaitStatus(target,deadline);
+                if(request.getAsBoolean())throw new IOException("Check cancelled.");
                 if (!local.equals(WifiPeer.require(cm,network,target))) throw new IOException("Wi-Fi address changed.");
                 TittleStatus.Reply reply = TittleStatus.exchange(socket,deadline);
                 if (!local.equals(WifiPeer.require(cm,network,target))) throw new IOException("Wi-Fi address changed.");

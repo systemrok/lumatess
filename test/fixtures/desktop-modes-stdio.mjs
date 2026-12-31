@@ -1,7 +1,7 @@
 // JSON lines over stdio for the browser regression. No HTTP listener, sockets or OS discovery.
 import {createInterface} from 'node:readline';
 import {fixture} from './desktop-modes.mjs';
-const f=fixture({dataDir:process.argv[2]});
+const f=fixture({dataDir:process.argv[2]},process.argv[3]);
 for await(const line of createInterface({input:process.stdin})){
   const msg=JSON.parse(line);
   // mac is optional inventory metadata. Set status to 'unsupported'/'malformed'

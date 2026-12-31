@@ -254,3 +254,22 @@ test('bounded TCP exchange rejects an oversized or silent peer',async t=>{
 
 
 
+
+
+test('late connect callbacks cannot write selections or chunks, even before the timer fires', async t=>{
+  const {tcpExchange}=await import('../app/src/studio-device-play.js');
+  const {EventEmitter}=await import('node:events');
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  for(const command of [0x20,0x24,0x25,0x60]) for(const delay of [3499,3500,3501]) {
+    let writes=0;
+    const socket=Object.assign(new EventEmitter(),{
+      destroy(){this.destroyed=true;},write(){writes++;this.emit('end');}
+    });
+    const result=tcpExchange(ip,9999,Buffer.from([command]),3500,()=>{
+      now+=delay;queueMicrotask(()=>socket.emit('connect'));return socket;
+    });
+    if(delay<3500)await result;else await assert.rejects(result,{code:'timeout'});
+    assert.equal(writes,delay<3500?1:0);assert.equal(socket.destroyed,true);
+  }
+});

@@ -27,7 +27,7 @@ def qualify(apk,server_read=None):
             compiled=(dex/'classes.dex').read_bytes();verify_mode_dex(compiled)
             with zipfile.ZipFile(apk) as z:
                 assert compiled==z.read('classes.dex'),'APK DEX differs from tested production classes'
-                # verify(apk) already checked the full gallery. Supply only the seven
+                # verify(apk) already checked the full gallery. Supply only the eight
                 # qualified binaries and signed catalog to the Original wire fixtures.
                 for path in ['catalog.js',*(f"originals/{r['slug']}.bin" for r in json.loads((originals/'manifest.json').read_bytes())['animations'])]:
                     target=gallery/path;target.parent.mkdir(exist_ok=True,parents=True);target.write_bytes(z.read('assets/gallery/'+path))
@@ -50,7 +50,7 @@ def qualify(apk,server_read=None):
             text=run(*command,*([d,originals] if t.stem.startswith('Original') else []))
             print(t.stem,text.splitlines()[-1],flush=True)
             if t.stem=='CachedModesTest':
-                ref=run('node','tests/cached-wire-reference.mjs').splitlines();assert len(ref)==19 and text.splitlines()[:-1]==ref;print('PASS: all 19 packets match integrated desktop sender byte-for-byte')
+                ref=run('node','tests/cached-wire-reference.mjs').splitlines();assert len(ref)==21 and text.splitlines()[:-1]==ref;print('PASS: all 21 packets match integrated desktop sender byte-for-byte')
         if server_read:print(run('java','-cp',classes,'local.lumatess.preview.PinnedHttpTest',server_read).strip())
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('apk',nargs='?',type=Path);p.add_argument('--source-only',action='store_true');p.add_argument('--server-read');args=p.parse_args()

@@ -62,20 +62,28 @@ class AndroidParityContract(unittest.TestCase):
         studio = (BASE / 'LocalStudio.java').read_text('utf-8')
         probe = studio.split('if(op.equals("probe")){', 1)[1].split('if(op.equals("studio/modes/start"))', 1)[0]
         mode, other = studio.split('if(op.equals("studio/modes/start"))', 1)[1].split('if(!Arrays.asList("light","off","studio/device/play")', 1)
-        self.assertIn('TittleStatus.parse(TittleLink.exchange', probe)
+        sequence = ['try(Socket socket=new Socket(java.net.Proxy.NO_PROXY))',
+                    'if(setup!=null)setup.track(socket);', 'connectBound(socket,cm,active,ip,statusEnd);',
+                    'ModeSocket session=new ModeSocket(socket);', 'session.exchange(TittlePackets.status()']
+        offsets = [probe.index(step) for step in sequence]
+        self.assertEqual(offsets, sorted(offsets))
         self.assertIn('WifiPeer.require', probe)
-        self.assertIn('modes.issue(attempt,ip.getHostAddress(),status)', probe)
+        self.assertIn('modes.issue(attempt,ip.getHostAddress(),status,modeMac)', probe)
         # Optional metadata belongs only to a verified probe, never scan, startup or command preflight.
         self.assertEqual(studio.count('CurrentMode.query('), 1)
-        self.assertIn('keys(b,"ip","timeoutMs","includeCurrentMode")', probe)
-        query = 'CurrentMode.query(b.opt("includeCurrentMode"),(socket,end)->connectBound(socket,cm,active,ip,end))'
+        self.assertIn('keys(b,"ip","timeoutMs","includeCurrentMode","includeProbeReply")', probe)
+        query = 'CurrentMode.query(b.opt("includeCurrentMode"),capture,(socket,end)->connectBound(socket,cm,active,ip,end))'
         self.assertIn(query, probe)
         before, after = probe.split(query)
-        self.assertIn('TittleStatus.parse(TittleLink.exchange(cm,active,ip,', before)
+        self.assertIn('TittleStatus.parse(session.exchange(TittlePackets.status(),statusEnd,readGuard))',before)
         self.assertIn('epoch!=discoveryEpoch', before)
         self.assertIn('epoch!=discoveryEpoch', after.split('selected=ip')[0])
-        self.assertIn('modes.issue(attempt,ip.getHostAddress(),status)', after)
+        self.assertIn('modes.issue(attempt,ip.getHostAddress(),status,modeMac)', after)
         self.assertIn('.put("currentMode",currentMode==null?JSONObject.NULL:currentMode)', after)
+        self.assertNotIn('out.put("probeReplyHex"', probe)
+        self.assertIn('replies.frame(snapshot.replyHex)',studio)
+        published = 'receipt.observed(snapshot);'
+        self.assertIn(published, after.split('if(!modes.currentAttempt(attempt))')[1].split('return out.put("controlSelection"')[0])
         bound = studio.split('static void connectBound(', 1)[1].split('private JSONObject handle(', 1)[0]
         for binding in ('WifiPeer.require(cm,bound,ip)', 'bound.bindSocket(socket)',
                         'socket.bind(new InetSocketAddress(source,0))',
@@ -84,10 +92,15 @@ class AndroidParityContract(unittest.TestCase):
         self.assertIn('static final int PORT = 9999;', LINK)
         # Optional OS metadata for inventory; it is never mode authority, and a
         # missing neighbor must not reject an otherwise valid status reply.
-        self.assertIn('String inventoryMac=neighbor(cm,active,ip);',after)
+        self.assertIn('inventoryMac=neighbor(cm,active,ip);',before)
+        self.assertIn('inventoryMac.isEmpty() || inventoryMac.equalsIgnoreCase(observed)',before)
         self.assertIn('.put("macAddress",inventoryMac)',after)
+        self.assertIn('.put("storageMacAddress",modeMac)',after)
         self.assertIn('selectedMac=inventoryMac', after)  # Positive conflict evidence for normal controls only.
         self.assertNotIn('inventoryMac',after.split('String token=')[1].split('return out')[0])
+        self.assertIn('String modeMac="";',probe)  # Missing MAC must not block the initial mode token.
+        self.assertIn('modeIdentity(cm,active,ip,status,session,deadline(1200),probeGuard)',before)
+        self.assertIn('modeIdentity(cm,bound,ip,status,session,end,current)',mode)
         for fingerprint in ('observedMac(', 'peerMac(', 'expectedMac'):
             self.assertNotIn(fingerprint, probe + mode)
         self.assertNotIn('neighbor(',mode)
@@ -101,7 +114,10 @@ class AndroidParityContract(unittest.TestCase):
         self.assertIn('.put("lightOutcome","acknowledged")',other.split('current.check();return out')[1])
         self.assertIn('TittleLink.play(cm,bound,ip,row,data,brightness,current,check,cacheOnly,receipt)', other)
         scan = studio.split('if(op.equals("scan")){', 1)[1].split('Inet4Address ip=', 1)[0]
-        self.assertIn('versions.containsKey(ip)', scan)
+        self.assertIn('TittleStatus.Reply status=versions.get(ip);', scan)
+        self.assertIn('if(status!=null)row.put("firmwareVersionLabel",status.firmware)', scan)
+        self.assertIn('.put("storageUsedTenthsMiB",status.storageUsedTenthsMiB)', scan)
+        self.assertIn('.put("storageUsedTenthsMiB",status.storageUsedTenthsMiB)', after)
         self.assertIn('.put("firmwareSource","device-status")', scan)
         for forbidden in ('selected=', 'modes.issue', 'CurrentMode.query', 'TittleLink.play', 'controlToken='):
             self.assertNotIn(forbidden, scan)

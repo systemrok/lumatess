@@ -56,6 +56,8 @@ def verify(archive):
         if archive.name != archive_name(version):
             raise ValueError('ZIP filename does not match embedded release version')
         check(z.namelist(), version)
+        from runpy import run_path
+        run_path(str(Path(__file__).resolve().parents[2]/'tools/distribution_policy.py'))['check_archive'](z, version)
         if z.testzip() is not None:
             raise ValueError('CRC verification failed')
     return version

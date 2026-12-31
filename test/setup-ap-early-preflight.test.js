@@ -61,7 +61,7 @@ test('actual first-run PowerShell filters physical Wi-Fi, profile and local sour
   for(const [profiles,alias,category,reason] of [['Private','no','Private','checked'],['Public','no','Public','profile'],['Private,Public','no','unknown','profile'],['Private','yes','Private','address']]){
     let called=0;const backend=createAPBackend({runFile:(exe,args,opt,cb)=>{
       assert.doesNotMatch(args.at(-1), /Set-|Remove-|New-|Test-Connection|Test-NetConnection|netsh|Firewall|GetConnectedSsid/i);
-      assert.ok(opt.timeout>0 && opt.timeout<10000);assert.equal(opt.windowsHide,true);
+      assert.equal(opt.timeout,12000);assert.equal(opt.windowsHide,true);
       execFile(exe,[...args.slice(0,-1),mocks+args.at(-1)],{...opt,env:{...opt.env,MOCK_PROFILES:profiles,MOCK_ALIAS:alias}},cb);
     },makeServer:()=>{const s=new EventEmitter();s.listen=opts=>{assert.equal(opts.host,home.address);called++;queueMicrotask(()=>s.emit('listening'));};s.close=cb=>cb();return s;},makeSocket:assert.fail});
     assert.deepEqual(await backend.preflightAP(),{ready:reason==='checked',profile:category,reason});assert.equal(called,Number(reason==='checked'));

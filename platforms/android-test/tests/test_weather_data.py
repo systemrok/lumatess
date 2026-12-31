@@ -21,7 +21,7 @@ class WeatherDataTest(unittest.TestCase):
             subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', str(android), '-d', classes,
                             str(service), str(HERE / 'tests/weather/WeatherDataFixture.java')], check=True)
             subprocess.run(['java', '-Xmx64m', '-cp', os.pathsep.join((classes, str(layout))), 'local.lumatess.preview.WeatherDataFixture',
-                            str(HERE.parents[1] / 'app/resources/weather/cities.gz')], check=True)
+                            str(HERE.parents[1] / 'app/resources/weather/cities.idx')], check=True)
 
 
 if __name__ == '__main__':

@@ -7,7 +7,10 @@ import java.net.InetAddress;
 final class ApLinkProof {
     private ApLinkProof(){}
     static boolean radio(String observed,String expected,String bssid){
-        return expected!=null && ("\""+expected+"\"").equals(observed) && bssid!=null &&
+        return expected!=null && ("\""+expected+"\"").equals(observed) && validRadio(bssid);
+    }
+    static boolean validRadio(String bssid){
+        return bssid!=null &&
             bssid.matches("(?i)[0-9a-f]{2}(?::[0-9a-f]{2}){5}") &&
             !bssid.equals("02:00:00:00:00:00") && !bssid.equals("00:00:00:00:00:00") && (Integer.parseInt(bssid.substring(0,2),16)&1)==0;
     }

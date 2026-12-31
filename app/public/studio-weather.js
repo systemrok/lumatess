@@ -21,32 +21,61 @@ export function weatherPreview(pattern, motion) {
 }
 
 // Preview and search are read-only. Only the explicit button can request a mode change.
-export function mountWeather(panel,{canStart,hasSelection,start}) {
+export function mountWeather(panel,{canStart,hasSelection,start,onObservation}) {
   const doc=panel.ownerDocument, win=doc.defaultView, el=id=>panel.querySelector('#weather-'+id);
   const query=el('query'), menu=el('menu'), matches=el('matches'), apply=el('apply');
   const cube=el('cube'), reduced=win.matchMedia('(prefers-reduced-motion: reduce)');
   const failedArt=new Set();
   const radios=[...panel.querySelectorAll('[name="weather-unit"]')];
   const seattle=[5809844,'Seattle','WA','US'], pageSize=40;
-  const preferenceKey='lumatess.weather.v1';
-  let city=seattle, unit='F', weather=null, opened=false;
-  try {
-    const saved=JSON.parse(win.localStorage.getItem(preferenceKey));
-    const row=saved?.city;
-    if(Array.isArray(row) && row.length>=4 && Number.isSafeInteger(row[0]) && row[0]>0 &&
-       row.slice(1,4).every(v=>typeof v==='string') && row[1].trim())city=row.slice(0,4);
-    if(saved?.unit==='C' || saved?.unit==='F')unit=saved.unit;
-  } catch { /* Missing or inaccessible storage leaves the first-use defaults. */ }
-  function remember(){
-    try {win.localStorage.setItem(preferenceKey,JSON.stringify({city:city.slice(0,4),unit}));}
-    catch { /* Keep the choices in memory for this session. */ }
+  // Keep the old preference for disconnected browsing only. Its city has no owner.
+  const browseKey='lumatess.weather.v1', memory=new Map();
+  let key=browseKey, city=null, showCityId=false, weather=null, opened=false;
+  function read(k){
+    if(memory.has(k))return memory.get(k);
+    try {return JSON.parse(win.localStorage.getItem(k));} catch {return null;}
+  }
+  function save(k,value){
+    try {win.localStorage.setItem(k,JSON.stringify(value));memory.delete(k);}
+    catch {memory.set(k,value);} // Session-only when persistence is unavailable.
+  }
+  let unit=read(browseKey)?.unit==='C'?'C':'F', celsiusOnly=false;
+  const effectiveUnit=()=>celsiusOnly?'C':unit;
+  function restore(){
+    const saved=read(key), row=saved?.city;
+    const valid=Array.isArray(row) && row.length>=4 && Number.isSafeInteger(row[0]) && row[0]>0 &&
+      row.slice(1,4).every(v=>typeof v==='string') && row[1].trim();
+    city=valid ? row.slice(0,4) : key===browseKey ? seattle : null;
+    showCityId=Boolean(valid && saved.ambiguous===true);
+  }
+  restore();
+  function rememberCity(){
+    save(key,{city,...(showCityId?{ambiguous:true}:{}),...(key===browseKey?{unit}:{})});
+  }
+  function target(device){
+    const mac=device?.macAddress?.toLowerCase();
+    const hasMac=/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) && mac!=='00:00:00:00:00:00' && !(parseInt(mac,16)&1);
+    const next=device ? 'lumatess.weather.city.v2.'+(hasMac?'mac.'+mac:'ip.'+device.ip) : browseKey;
+    // Both native and server probes return a dotted major/minor label. Compare components, not decimals.
+    const version=/^(\d+)\.(\d+)$/.exec(device?.firmwareVersionLabel ?? '');
+    const limited=Boolean(version && (+version[1]<2 || (+version[1]===2 && +version[2]<10)));
+    if(limited!==celsiusOnly){
+      celsiusOnly=limited;el('unit-note').hidden=!limited;el('unit-choices').hidden=limited;
+      for(const radio of radios){radio.disabled=limited;radio.checked=radio.value===effectiveUnit();}
+      if(key===next)draw();
+    }
+    if(key===next)return;
+    key=next;restore();
+    if(opened)void choose(city);
   }
   let observation=0, searchGeneration=0, offset=0, timer;
-  const label=row=>row.slice(1,4).filter(Boolean).join(', ');
+  const label=row=>row.slice(1,4).filter(Boolean).join(', ')+(showCityId?` · #${row[0]}`:'');
   const countries=new Intl.DisplayNames(['en'],{type:'region'});
-  function menuDetail([id,,state,code,,,region,ambiguous]){
+  const qualifier=([,,state,,,,region])=>region || state || '';
+  function menuDetail(row){
+    const [id,,,code,,,,ambiguous]=row;
     const country=/^[A-Z]{2}$/.test(code)?countries.of(code):code;
-    const place=[region || state,country].filter(Boolean).join(', ');
+    const place=[qualifier(row),country].filter(Boolean).join(', ');
     return ambiguous?[place,`#${id}`].filter(Boolean).join(' · '):place;
   }
   async function get(path) {
@@ -77,8 +106,8 @@ export function mountWeather(panel,{canStart,hasSelection,start}) {
     const pattern=weatherPattern(weather?.weather_icon);
     el('pattern').textContent=weather?'Animation: '+pattern:'';
     preview();
-    const c=weather?.temp-100;
-    el('temp').textContent=weather?`${unit==='C'?c:Number((c*1.8+32).toFixed(1))} °${unit}`:'';
+    const c=weather?.temp-100, displayUnit=effectiveUnit();
+        el('temp').textContent=weather?`${displayUnit==='C'?c:Number((c*1.8+32).toFixed(1))} °${displayUnit}`:'';
     el('rh').textContent=weather?`Humidity · ${weather.humidity}%`:'';
     const date=weather?new Date(weather.updated_at*1000):null;
     el('time').textContent=date?'Observation · '+date.toLocaleString():'';
@@ -93,11 +122,15 @@ export function mountWeather(panel,{canStart,hasSelection,start}) {
   }
   async function choose(row, persist=false){
     ++searchGeneration;clearTimeout(timer);menu.hidden=true;query.value='';
-    const seq=++observation;city=row;if(persist)remember();weather=null;el('location').textContent=label(row);el('desc').textContent='Loading weather…';draw();
+    const seq=++observation;city=row;if(persist)rememberCity();weather=null;
+    el('location').textContent=row?label(row):'No city selected';
+    el('desc').textContent=row?'Loading weather…':'Choose a city for this Tittle.';draw();
+    if(!row)return;
     try {
       const next=await get('current?id='+row[0]);if(seq!==observation)return;
       if(!accept(next))throw Error();
     } catch {if(seq!==observation)return;el('desc').textContent='Weather unavailable for this city.';}
+    onObservation?.(weather!==null);
     draw();
   }
   function search(delay=0){
@@ -114,7 +147,14 @@ export function mountWeather(panel,{canStart,hasSelection,start}) {
           const item=doc.createElement('li'),button=doc.createElement('button'),detail=doc.createElement('small');
           button.type='button';button.textContent=row[1];detail.textContent=menuDetail(row);
           button.append(detail);item.append(button);
-          button.onclick=()=>{void choose(row,true);el('location').focus({preventScroll:true});};return item;
+          button.onclick=()=>{
+            // Keep the same city identifiable after closing the search menu or switching cubes.
+            if(seq!==searchGeneration || !opened)return;
+            const [id,name,,country,,,,ambiguous]=row;
+            showCityId=ambiguous===true;
+            void choose([id,name,qualifier(row),country],true);
+            el('location').focus({preventScroll:true});
+          };return item;
         }));matches.scrollTop=0;
         el('total').textContent=data.total?`${(offset+1).toLocaleString()}–${(offset+rows.length).toLocaleString()} of ${data.total.toLocaleString()}`:'No matching cities';
         el('prev').disabled=offset===0;el('next').disabled=offset+rows.length>=data.total;el('pages').hidden=data.total<=pageSize;
@@ -124,10 +164,10 @@ export function mountWeather(panel,{canStart,hasSelection,start}) {
   query.onfocus=()=>{offset=0;search();};query.oninput=()=>{offset=0;search(120);};
   el('prev').onclick=()=>{offset=Math.max(0,offset-pageSize);search();};el('next').onclick=()=>{offset+=pageSize;search();};
   query.onkeydown=e=>{if(e.key==='Escape')menu.hidden=true;else if(e.key==='ArrowDown'){e.preventDefault();if(menu.hidden)search();else matches.querySelector('button')?.focus();}};
-  for(const radio of radios)radio.onchange=()=>{unit=radio.value;remember();draw();};
+  for(const radio of radios)radio.onchange=()=>{unit=radio.value;save(browseKey,{...read(browseKey),unit});draw();};
   apply.onclick=async()=>{
     if(!weather || !canStart())return;
-    const seq=observation, next=await start(city,unit);
+    const seq=observation, next=await start(city,effectiveUnit());
     if(next && seq===observation && accept(next))draw();
   };
   query.disabled=false;
@@ -135,12 +175,12 @@ export function mountWeather(panel,{canStart,hasSelection,start}) {
     open(){
       if(opened){sync();return;}
       opened=true;reduced.addEventListener('change',preview);doc.addEventListener('visibilitychange',preview);
-      radios.find(r=>r.value===unit).checked=true;void choose(city);
+      radios.find(r=>r.value===effectiveUnit()).checked=true;void choose(city);
     },
     close(){
       if(!opened)return;
       opened=false;++observation;++searchGeneration;clearTimeout(timer);weather=null;
       reduced.removeEventListener('change',preview);doc.removeEventListener('visibilitychange',preview);failedArt.clear();preview();
-    },sync
+    },sync,target
   };
 }

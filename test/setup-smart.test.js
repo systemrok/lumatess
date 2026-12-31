@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { setImmediate as turn } from 'node:timers/promises';
-import { createSetupSession } from '../app/src/setup-session.js';
+import { createSetupSession, smartOperation } from '../app/src/setup-session.js';
+import {createSetupNetworkLog} from '../app/src/network-log.js';
 import * as smart from '../app/src/setup-smart.js';
 import { encodeEsptouch } from '../app/src/studio-esptouch.js';
 
@@ -11,9 +12,16 @@ const peer = '192.168.1.6';
 const valid = Buffer.from([12,2,0,0,0,0,42,192,168,1,6]);
 const rows = [{interface:'test NIC', address:opts.localIp, netmask:'255.255.255.0'},
   {interface:'other', address:'192.168.1.7', netmask:'255.255.255.0'}];
-// Select through the real detector; the fixture has no WLAN reading at all.
-const inventory=await smart.smartNetworks({platform:'win32',read:async()=>[],list:()=>rows});
-opts.choice=inventory.find(n=>n.interface===opts.interface).choice;
+// Two matched 2.4 GHz stations; the second withholds both target hints.
+const stations=[{interface:opts.interface,localIp:opts.localIp,band:'2.4',
+  ssid64:Buffer.from(opts.ssid).toString('base64'),bssid:opts.bssid},
+  {interface:rows[1].interface,localIp:rows[1].address,band:'2.4',ssid64:'',bssid:''}];
+const detect=(platform='win32')=>smart.smartNetworks({platform,read:async()=>stations,list:()=>rows,readWired:null});
+const inventory=await detect();
+opts.choice=inventory.find(n=>n.interface===opts.interface && !n.blocked).choice;
+// Direct transport tests supply the Finish gate normally owned by the session.
+const wifi={...opts,wired:false,recheckRadio:async()=>true,
+  beforeFinish:device=>device.ip===peer && device.mac==='02:00:00:00:00:2a'};
 function fixture(overrides = {}) {
   let now = 0, id = 0;
   const timers = new Map(), wires = [], sockets = [], binds = [], settings = [];
@@ -25,7 +33,7 @@ function fixture(overrides = {}) {
     setMulticastInterface(ip) { settings.push(ip); }
     send(b, port, ip, cb) { wires.push([b.length, port, ip, b.every(x => x === 0x31), now]); queueMicrotask(cb); }
   }
-  const runner = smart.createSmartRunner({platform:'win32', list:()=>rows, completeSmart:async()=>'unverified',
+  const runner = smart.createSmartRunner({platform:'win32', list:()=>rows, directRoute:async()=>true, completeSmart:async()=>'unverified',
     socket:()=>{ const s = new Socket(); sockets.push(s); return s; }, now:()=>now,
     later:(fn,ms)=>{ timers.set(++id,{fn, at:now+ms}); return id; }, clear:id=>timers.delete(id), ...overrides});
   async function advance(ms) {
@@ -41,13 +49,26 @@ function fixture(overrides = {}) {
   return {runner, advance, wires, sockets, binds, settings, report, timers};
 }
 
+test('Smart Setup records one event per datagram without carrying the credential-encoded lengths',async()=>{
+  const log=createSetupNetworkLog('win32',()=>({})),f=fixture(),controller=new AbortController();
+  const job=log.run('/api/setup/start',()=>f.runner({...opts,password:'credential-test-value',signal:controller.signal}));
+  await f.advance(100);f.report();controller.abort();await assert.rejects(job,{code:'SMART_CANCELLED'});
+  const {events}=log.snapshot();assert.ok(f.wires.length>1);assert.equal(events.filter(e=>e.direction==='send').length,f.wires.length);
+  assert.equal(events.filter(e=>e.direction==='receive').length,1);assert.ok(events.every(e=>e.protocol==='UDP' && !('bytes' in e)));
+  assert.ok(!JSON.stringify(events).includes('credential-test-value'));
+});
+
 test('Mac Wi-Fi sender uses the shared session and performs one bounded completion', async()=>{
-  const net=await smart.smartNetworks({platform:'darwin',read:async()=>[],list:async()=>rows});
+  const net=await detect('darwin');
   assert.equal(net[0]?.interface,opts.interface);
-  let attempts=0;const f=fixture({platform:'darwin',list:async()=>[rows[0]],allLocal:()=>rows,completeSmart:async peer=>{attempts++;assert.equal(peer.localIp,opts.localIp);return 'confirmed';}});
-  const pending=f.runner({...opts,choice:net[0].choice});await f.advance(2400);
+  let attempts=0;const f=fixture({platform:'darwin',list:async()=>[rows[0]],allLocal:()=>rows,
+    completeSmart:async args=>{
+      attempts++;assert.equal(args.localIp,opts.localIp);assert.equal(await args.onLink(),true);
+      assert.equal(args.beforeFinish(args),true);return 'confirmed';
+    }});
+  const pending=f.runner({...wifi,choice:net[0].choice});await f.advance(2400);
   const alias=Buffer.from(valid);alias[10]=7;f.report(alias,rows[1].address);await turn();assert.equal(attempts,0);
-  f.report();f.report();
+  f.report();f.report();await f.advance(2000);
   assert.deepEqual(await pending,{ip:peer,mac:'02:00:00:00:00:2a',completion:'confirmed'});assert.equal(attempts,1);
 });
 
@@ -55,10 +76,10 @@ test('Windows transport pins both sockets and ends credential transmission befor
   assert.equal(typeof smart.runSmart, 'function');
   const stages=[], attempts=[]; let payload,release;
   const f=fixture({encode:o=>(payload=encodeEsptouch(o)),completeSmart:args=>{
-    attempts.push({args,closed:f.sockets.every(s=>s.closed),wiped:payload.data.every(n=>n===0)});
+    attempts.push({args,txClosed:f.sockets[1].closed,rxClosed:!!f.sockets[0].closed,wiped:payload.data.every(n=>n===0)});
     return new Promise(r=>{release=r;});
   }});
-  const result=f.runner({...opts,onStage:s=>stages.push(s)});
+  const result=f.runner({...wifi,onStage:s=>stages.push(s)});
   await f.advance(2400);
   assert.deepEqual(f.binds,[18266,0].map(port=>({address:opts.localIp,port,exclusive:true})));
   assert.deepEqual(new Set(f.settings), new Set([opts.localIp,1,false]));
@@ -67,24 +88,53 @@ test('Windows transport pins both sockets and ends credential transmission befor
     [515,'234.1.1.1',0],[514,'234.1.1.1',10],[513,'234.1.1.1',20],[512,'234.1.1.1',30],[515,'234.2.2.2',40]]);
   const data=encodeEsptouch(opts).data;
   assert.deepEqual(f.wires.slice(200,200+data.length).map(w=>w[0]), data);
-  const queued=[...f.timers.values()].find(t=>t.at<60000).fn;
+  // Replay the queued datagram, not the independent radio watchdog.
+  const queued=[...f.timers.values()].find(t=>t.at===2410).fn;
   const n=f.wires.length;
-  f.report(); f.report(); queued(); await turn();
-  assert.equal(attempts.length,1);
-  const [{args,closed,wiped}]=attempts;
-  assert.ok(closed && wiped); assert.ok(args.signal instanceof AbortSignal && !args.signal.aborted);
-  assert.deepEqual({...args,signal:null},{ip:peer,mac:'02:00:00:00:00:2a',localIp:opts.localIp,interface:opts.interface,signal:null});
+  f.report(); f.report(); queued();
+  // Leave RX open for competing reports, but never restart the credential stream.
+  await f.advance(1999);assert.equal(attempts.length,0);assert.equal(f.wires.length,n);
+  await f.advance(1);assert.equal(attempts.length,1);
+  const [{args,txClosed,rxClosed,wiped}]=attempts;
+  assert.ok(txClosed && !rxClosed && wiped); assert.ok(args.signal instanceof AbortSignal && !args.signal.aborted);
+  const {stopAt,onLink,confirmSmart,beforeFinish,trace,...address}=args;
+  assert.equal(typeof trace,'function');
+  assert.equal(stopAt,60000);assert.equal(await onLink(),true);
+  assert.deepEqual({...address,signal:null},{ip:peer,mac:'02:00:00:00:00:2a',localIp:opts.localIp,interface:opts.interface,
+    macPort:undefined,windowsWifi:true,windowsWired:false,signal:null});
   await assert.rejects(f.runner(opts),{code:'SMART_BUSY'});
-  f.report(); queued(); release('confirmed');
+  f.report(); queued();
+  assert.equal(beforeFinish(address),true);assert.equal(beforeFinish(address),false);
+  release('confirmed');
   assert.deepEqual(await result,{ip:peer,mac:'02:00:00:00:00:2a',completion:'confirmed'});
-  assert.deepEqual(stages,['sending','reported']);
+  assert.deepEqual(stages,['sending','attempted','reported','smart-inventory','smart-path',
+    'smart-route-ok','smart-wifi-ok','smart-inventory-ok']);
   await f.advance(70000); assert.equal(f.wires.length,n); assert.equal(attempts.length,1);
   assert.ok(f.sockets.every(s=>s.closed)); assert.equal(f.timers.size,0);
 });
 
+test('a routed Windows peer fails the actual sender link guard despite unchanged inventory',async()=>{
+  const checks=[];
+  let direct;
+  const f=fixture({directRoute:async ctx=>{checks.push(ctx);return false;},
+    completeSmart:async args=>{direct=await args.onLink(args.signal);return 'unverified';}});
+  const pending=f.runner(wifi);await f.advance(2400);f.report();await f.advance(2000);
+  assert.deepEqual(await pending,{ip:peer,completion:'unverified'});
+  assert.equal(direct,false);assert.equal(checks.length,1);
+  const [{signal,...link}]=checks;
+  assert.ok(signal instanceof AbortSignal && !signal.aborted);
+  assert.deepEqual(link,{ip:peer,interface:opts.interface,localIp:opts.localIp,netmask:rows[0].netmask});
+});
+
 test('stale and malformed receipts never nominate a peer, even with the right marker',async()=>{
-  const f=fixture(), stages=[];const task=f.runner({...opts,onStage:s=>stages.push(s)});
-  await f.advance(100); f.report(); await f.advance(2300);
+  const early=fixture(),earlyStages=[];
+  const rejected=assert.rejects(early.runner({...wifi,onStage:s=>earlyStages.push(s)}),{code:'SMART_IO'});
+  await early.advance(100);early.report();await rejected;
+  assert.deepEqual(earlyStages,['sending','attempted','early-reply']);
+  assert.ok(early.sockets.every(s=>s.closed));assert.equal(early.timers.size,0);
+
+  const f=fixture(), stages=[];const task=f.runner({...wifi,onStage:s=>stages.push(s)});
+  await f.advance(2400);
   f.report(Buffer.concat([valid,Buffer.alloc(1)])); f.report(valid.subarray(0,10));
   const wrong=Buffer.from(valid); wrong[0]++; f.report(wrong); f.report(valid,'192.168.1.8');
   for(const ip of ['192.168.1.0','192.168.1.255','192.168.2.6',opts.localIp,'192.168.1.7','127.0.0.1','224.0.0.1']) {
@@ -93,17 +143,37 @@ test('stale and malformed receipts never nominate a peer, even with the right ma
   for(const bytes of [[0,0,0,0,0,0],[1,0,0,0,0,1],[255,255,255,255,255,255],[2,0,0,0,0,1]]) {
     const packet=Buffer.from(valid); Buffer.from(bytes).copy(packet,1); f.report(packet);
   }
-  await turn(); assert.deepEqual(stages,['sending']); f.report(); f.report();
+  const n=f.wires.length;await f.advance(10);assert.ok(f.wires.length>n);
+  assert.deepEqual(stages,['sending','attempted','bad-reply']);
+  f.report(); f.report();await f.advance(2000);
   assert.deepEqual(await task,{ip:peer,completion:'unverified'});
 });
 
-test('manual session encodes the submitted details and binds the chosen sender without a WLAN reading',async()=>{
-  const f=fixture();
-  const session=createSetupSession({smartNetworks:()=>smart.smartNetworks({platform:'win32',read:async()=>[],list:()=>rows}),runSmart:f.runner});
+async function sessionFixture(f) {
+  let operation;
+  const session=createSetupSession({smartOperation:()=>operation,smartNetworks:()=>detect(),runSmart:f.runner});
   const {networks}=await session.handle('smart-networks');
-  const n=networks.find(n=>n.interface==='other');assert.equal(n.ssid,'');assert.equal(n.bssid,'');
+  async function start(input) {
+    // Even a rejected body can consume its one-shot native intent.
+    operation?.revoke();
+    operation=smartOperation(performance.now()+60000);
+    const job=await session.handle('start',{...input,operation:operation.id});
+    await turn();assert.equal(f.sockets.length,0,'start must be delivered before binding');
+    assert.equal(operation.deliver(performance.now()),true);
+    return job;
+  }
+  return {session,networks,start};
+}
+
+test('manual session encodes the submitted details and binds the chosen 2.4 GHz sender without SSID or BSSID hints',async()=>{
+  // A bare IP without a matching station is not a manual sender.
+  assert.deepEqual(await smart.smartNetworks({platform:'win32',read:async()=>[],list:()=>rows,readWired:null}),[]);
+  const f=fixture();
+  const {session,networks,start}=await sessionFixture(f);
+  const n=networks.find(n=>n.interface==='other');
+  assert.equal(n.band,'2.4');assert.equal(n.ssid,'');assert.equal(n.bssid,'');
   const submitted={method:'smart',choice:n.choice,ssid:' Edited AP ',bssid:'02:AB:00:00:00:32',password:'synthetic-key',confirmed:true};
-  const job=await session.handle('start',submitted);await f.advance(3000);
+  const job=await start(submitted);await f.advance(3000);
   assert.ok(f.binds.length===2 && f.binds.every(b=>b.address===n.localIp));
   const data=encodeEsptouch({...submitted,localIp:n.localIp}).data;
   assert.deepEqual(f.wires.slice(200,200+data.length).map(w=>w[0]),data);
@@ -113,23 +183,33 @@ test('manual session encodes the submitted details and binds the chosen sender w
 for(const [outcome,state] of [['confirmed','completed'],['unconfirmed','completion-unconfirmed'],['unverified','reported'],['error','reported']]) {
   test(`authorized Smart session publishes ${state} for ${outcome}; polling and Done never repeat completion`, async()=>{
     let release,attempts=0;
-    const f=fixture({completeSmart:async()=>{attempts++; await new Promise(r=>{release=r;});
-      if(outcome==='error') throw Error('fixture-only'); return outcome;}});
-    const s=createSetupSession({smartNetworks:()=>inventory,runSmart:f.runner});
-    const input={method:'smart',choice:opts.choice,ssid:opts.ssid,bssid:opts.bssid,password:'fixture-only',confirmed:true};
+    const f=fixture({completeSmart:async args=>{attempts++; await new Promise(r=>{release=r;});
+      if(outcome==='error') throw Error('fixture-only');
+      if(outcome!=='unverified'){
+        const device={name:'Fixture',ip:args.ip,mac:args.mac,firmware:'2.10'};
+        if(!await args.confirmSmart(device,args.signal) || !args.beforeFinish(device))return 'not-sent';
+      }
+      return outcome;}});
+    const {session:s,networks,start}=await sessionFixture(f);
+    const {choice}=networks.find(n=>n.interface===opts.interface);
+    const input={method:'smart',choice,ssid:opts.ssid,bssid:opts.bssid,password:'fixture-only',confirmed:true};
+    await assert.rejects(s.handle('start',input),{status:409});
     for(const delta of [{confirmed:false},{ip:peer},{mac:'02:00:00:00:00:2a'}])
-      await assert.rejects(s.handle('start',{...input,...delta}),{status:400});
-    const {id}=await s.handle('start',input); await f.advance(3000); let late;
+      await assert.rejects(start({...input,...delta}),{status:400});
+    assert.equal(f.sockets.length,0);
+    const {id}=await start(input); await f.advance(3000); let late;
     f.sockets[1].send=(_b,_p,_ip,cb)=>{late=cb;}; await f.advance(10); assert.equal(typeof late,'function');
     const packet=Buffer.from(valid);packet[0]=encodeEsptouch({...opts,password:input.password}).marker;
-    f.report(packet);f.report(packet);await turn();assert.equal(attempts,1);assert.equal(s.busy(),true);
-    await assert.rejects(s.handle('start',input),{status:409});
+    f.report(packet);f.report(packet);await f.advance(2000);assert.equal(attempts,1);assert.equal(s.busy(),true);
+    await assert.rejects(s.handle('start',input),{status:409,message:'Another setup is in progress.'});
     assert.equal((await s.handle('status',{id})).state,'sending');
     await assert.rejects(s.handle('done',{id,ip:peer}),{status:404});
     let resends=0; f.sockets[1].send=()=>{resends++;}; late(); await f.advance(100); release(); await turn();
-    const result=await s.handle('status',{id});assert.equal(result.state,state);assert.equal(result.ip,peer);
+    const result=await s.handle('status',{id});
     assert.ok(result.message);
-    assert.deepEqual(Object.keys(result).sort(),outcome==='confirmed'?['id','ip','message','saved','state']:['id','ip','message','state']);
+    // A completion is not a persisted device. Status reports only the send attempt and outcome.
+    assert.deepEqual(result,{id,attempted:true,ip:peer,message:result.message,state});
+    assert.deepEqual(await s.handle('status',{id}),result);
     assert.doesNotMatch(JSON.stringify(result),/fixture-only|02:00:00/i);
     assert.deepEqual(await s.handle('cancel',{id}),result);assert.equal(s.busy(),false);
     assert.equal(attempts,1);assert.equal(resends,0);
@@ -186,7 +266,7 @@ test('a pre-cancelled send never creates a credential payload',async()=>{
 test('abort between receipt and completion prevents the handoff',async()=>{
   const controller=new AbortController(); let attempts=0;
   const f=fixture({completeSmart:async()=>{attempts++;return 'confirmed';}});
-  const task=f.runner({...opts,signal:controller.signal});
+  const task=f.runner({...wifi,signal:controller.signal});
   await f.advance(2400); f.report(); controller.abort();
   await assert.rejects(task,{code:'SMART_CANCELLED'}); assert.equal(attempts,0);
 });
@@ -194,9 +274,12 @@ test('abort between receipt and completion prevents the handoff',async()=>{
 test('cancel or deadline aborts an in-flight completion and fences late success',async()=>{
   for(const interrupt of ['cancel','deadline']) {
     let signal,release,attempts=0; const controller=new AbortController();
-    const f=fixture({completeSmart:args=>{attempts++;signal=args.signal;return new Promise(r=>{release=r;});}});
-    const task=f.runner({...opts,signal:controller.signal});
-    await f.advance(2400); f.report(); await turn(); const n=f.wires.length;
+    const f=fixture({completeSmart:args=>{
+      attempts++;signal=args.signal;assert.equal(args.beforeFinish(args),true);
+      return new Promise(r=>{release=r;});
+    }});
+    const task=f.runner({...wifi,signal:controller.signal});
+    await f.advance(2400); f.report(); await f.advance(2000); const n=f.wires.length;
     if(interrupt==='cancel') controller.abort(); else await f.advance(60000);
     assert.equal(signal.aborted,true); await assert.rejects(f.runner(opts),{code:'SMART_BUSY'});
     release('confirmed');
@@ -219,7 +302,7 @@ test('invalid requests and native socket errors expose only fixed public message
 
 test('stage observer failures cannot disclose their errors or keep a session alive',async()=>{
   const f=fixture(),task=f.runner({...opts,onStage:async()=>{throw new Error('synthetic observer failure');}});
-  await f.advance(2400); f.report(); assert.deepEqual(await task,{ip:peer,completion:'unverified'});
+  await f.advance(2400); f.report(); await f.advance(2000);assert.deepEqual(await task,{ip:peer,completion:'unverified'});
   await turn(); assert.equal(f.timers.size,0);
 });
 

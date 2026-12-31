@@ -34,6 +34,7 @@ test('only the packaged Darwin launcher installs the automatic adapter; startup 
     let factories=0, requests=0;
     const context={process:{platform},require(name){
       if(name==='electron')return {app:{isPackaged,setName(){},setAppUserModelId(){},requestSingleInstanceLock:()=>false,quit(){},on(){}}};
+      if(name==='../../package.json')return {version:'1.0.0'}; // no RC log transport in this consent fixture
       if(name==='../../app/src/setup-mac.js')return {createMacWifiAutofill:()=>{factories++;return ()=>{requests++;return 'allowed';};}};
       if(name==='node:path' || name==='node:crypto')return {};
       assert.fail('unexpected require '+name);

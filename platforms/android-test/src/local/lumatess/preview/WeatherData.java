@@ -3,18 +3,32 @@ package local.lumatess.preview;
 import android.util.JsonReader;
 import android.util.JsonToken;
 import java.io.*;
-import java.net.URL;
+import java.net.ConnectException;
+import java.net.CookieHandler;
+import java.net.NoRouteToHostException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 import java.util.regex.Matcher;
 import java.text.Normalizer;
-import java.util.Arrays;
+import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
-import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -33,7 +47,8 @@ final class WeatherData {
         SPACE = Pattern.compile("[\\p{Zs}\\t-\\r\\u2028\\u2029\\uFEFF]+"), DECIMAL = Pattern.compile("0|[1-9][0-9]*");
     private final AssetSource assets;
     private Directory indexed;
-    WeatherData(AssetSource assets) { this.assets = assets; }
+    WeatherData(AssetSource assets) { this(assets,PIN); }
+    WeatherData(AssetSource assets,String pin) { this.assets=assets;this.expectedDigest=pin; }
 
     private static String fold(String text) {
         String lower = Normalizer.normalize(text, Normalizer.Form.NFKD).toLowerCase(Locale.ROOT);
@@ -44,31 +59,66 @@ final class WeatherData {
             (text.length() == 16 && text.compareTo("9007199254740991") <= 0));
     }
 
-    // Keep compact UTF-8 rows, primitive offsets/IDs and a single folded key per row;
-    // never retain the parsed 209k-row JSONArray tree or a list of matched row objects.
-    private static final class Packed extends ByteArrayOutputStream {
-        JSONArray row(int begin, int end) throws JSONException {
-            return new JSONArray(new String(buf, begin, end-begin, StandardCharsets.UTF_8));
-        }
+    // LCI1: a bounded searchable index, followed by independent 256-row pages.
+    // Only the index and compressed pages survive; parse at most four cached pages.
+    private static final int BLOCK=256;
+    private static final String PIN="8ebf26d4dd319478bae3bc635051514d064ffade9ad87c836c30ba0815f9f0d8";
+    private final String expectedDigest;
+    private static byte[] block(DataInputStream in,int maximum) throws IOException {
+        int n=in.readInt();
+        if(n<=0 || n>maximum)throw new IOException();
+        byte[] data=new byte[n];in.readFully(data);return data;
     }
     private static final class Directory {
-        final Packed packed = new Packed();
-        int count;
-        int[] ids = new int[256], offsets = new int[257];
-        String[] keys = new String[256];
-        void append(JSONArray row, long id, String key) throws IOException {
-            if (count >= MAX_ROWS) throw new IOException();
-            if (count == keys.length) {
-                int n = Math.min(MAX_ROWS, count*2);
-                keys = Arrays.copyOf(keys,n); ids = Arrays.copyOf(ids,n); offsets = Arrays.copyOf(offsets,n+1);
+        final int count;
+        final int[] ids;
+        final String[] keys;
+        final byte[][] pages;
+        final java.util.LinkedHashMap<Integer,JSONArray> cache=new java.util.LinkedHashMap<>();
+        Directory(DataInputStream in) throws IOException {
+            if(in.readInt()!=0x4c434931)throw new IOException();
+            count=in.readInt();
+            if(count<1 || count>MAX_ROWS)throw new IOException();
+            ids=new int[count]; keys=new String[count];pages=new byte[(count+BLOCK-1)/BLOCK][];
+            byte[] compressed=block(in,4*1024*1024);
+            try(DataInputStream index=new DataInputStream(new BufferedInputStream(new Capped(
+                    new InflaterInputStream(new ByteArrayInputStream(compressed)),8*1024*1024)))) {
+                byte[] scratch=new byte[255];
+                for(int i=0;i<count;i++){
+                    int n=index.readUnsignedByte();index.readFully(scratch,0,n);
+                    String key=new String(scratch,0,n,StandardCharsets.UTF_8);
+                    int split=key.lastIndexOf(' ');
+                    if(key.indexOf(0)<1 || split<1)throw new IOException();
+                    long id=Long.parseLong(key.substring(split+1));
+                    if(id<1 || id>0xffffffffL)throw new IOException();
+                    ids[i]=(int)id;keys[i]=key.length()==n?key:fold(key);
+                }
+                if(index.read()!=-1)throw new IOException();
             }
-            byte[] encoded = row.toString().getBytes(StandardCharsets.UTF_8);
-            if (encoded.length > MAX_CATALOG_BYTES-packed.size()) throw new IOException();
-            packed.write(encoded); ids[count] = (int)id; keys[count] = key; offsets[++count] = packed.size();
+            for(int i=0;i<pages.length;i++)pages[i]=block(in,65536);
+            if(in.read()!=-1)throw new IOException();
         }
-        JSONArray row(int i) throws JSONException { return packed.row(offsets[i], offsets[i+1]); }
+        synchronized JSONArray row(int i) throws Failure {
+            int p=i/BLOCK;
+            try {
+                JSONArray rows=cache.get(p);
+                if(rows==null){
+                    try(InputStream in=new Capped(new InflaterInputStream(new ByteArrayInputStream(pages[p])),65536)){
+                        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[4096];int n;
+                        while((n=in.read(buf))!=-1)out.write(buf,0,n);
+                        rows=new JSONArray(out.toString("UTF-8"));
+                    }
+                    if(rows.length()!=Math.min(BLOCK,count-p*BLOCK))throw new IOException();
+                    if(cache.size()>=4)cache.remove(cache.keySet().iterator().next());
+                    cache.put(p,rows);
+                }
+                JSONArray result=rows.getJSONArray(i%BLOCK);
+                if(result.getLong(0)!=(ids[i]&0xffffffffL))throw new IOException();
+                return result;
+            } catch(IOException | JSONException | RuntimeException error){throw catalogFailure();}
+        }
         int find(long id) {
-            for (int i=0; i<count; i++) if ((ids[i] & 0xffffffffL)==id) return i;
+            for(int i=0;i<count;i++)if((ids[i]&0xffffffffL)==id)return i;
             return -1;
         }
     }
@@ -77,43 +127,32 @@ final class WeatherData {
         int left;
         Capped(InputStream in, int max) { super(in); left = max; }
         @Override public int read() throws IOException {
-            int b = super.read(); if (b != -1 && --left < 0) throw new IOException(); return b;
+            int b = super.read(); if (b != -1 && --left < 0) throw new Problem("oversize"); return b;
         }
         @Override public int read(byte[] buffer, int off, int len) throws IOException {
             int n = super.read(buffer,off,Math.min(len,left+1));
-            if (n>0 && (left-=n)<0) throw new IOException(); return n;
+            if (n>0 && (left-=n)<0) throw new Problem("oversize"); return n;
         }
     }
     private static String text(JsonReader in) throws IOException {
-        if (in.peek()!=JsonToken.STRING) throw new IOException();
+        if (in.peek()!=JsonToken.STRING) throw new Problem("invalid-data");
         return in.nextString();
     }
+    private static Failure catalogFailure(){return new Failure(503,"catalog_unavailable","Weather directory unavailable.");}
     private synchronized Directory directory() throws Failure {
-        if (indexed != null) return indexed;
-        Directory fresh = new Directory();
-        try (InputStream raw = assets.open("studio/weather/cities.gz");
-             JsonReader in = new JsonReader(new InputStreamReader(new Capped(new GZIPInputStream(raw), MAX_CATALOG_BYTES), StandardCharsets.UTF_8.newDecoder()))) {
-            in.beginArray();
-            while (in.hasNext()) {
-                in.beginArray();
-                long id = integer(in,1,0xffffffffL);
-                String name=text(in), state=text(in), country=text(in);
-                JSONArray row = new JSONArray().put(id).put(name).put(state).put(country);
-                for (int col=4; col<=5; col++) {
-                    if (in.peek()!=JsonToken.NUMBER) throw new IOException();
-                    row.put(in.nextDouble());
-                }
-                if (in.hasNext()) row.put(text(in));
-                if (in.hasNext()) row.put(in.nextBoolean());
-                in.endArray();
-                fresh.append(row, id, fold(name+'\0'+state+' '+country+' '+id));
+        if(indexed!=null)return indexed;
+        Directory fresh;
+        try {
+            MessageDigest sha=MessageDigest.getInstance("SHA-256");
+            try(DataInputStream in=new DataInputStream(new java.security.DigestInputStream(
+                    new Capped(assets.open("studio/weather/cities.idx"),MAX_CATALOG_BYTES),sha))){
+                fresh=new Directory(in);
             }
-            in.endArray();
-            if (in.peek()!=JsonToken.END_DOCUMENT) throw new IOException();
-        } catch (IOException | JSONException | RuntimeException e) {
-            throw new Failure(503, "catalog_unavailable", "Weather directory unavailable.");
-        }
-        return indexed = fresh;
+            StringBuilder digest=new StringBuilder();
+            for(byte b:sha.digest())digest.append(String.format(Locale.ROOT,"%02x",b&255));
+            if(!expectedDigest.contentEquals(digest))throw new IOException();
+        } catch(IOException | GeneralSecurityException | RuntimeException e){throw catalogFailure();}
+        return indexed=fresh;
     }
     private static JSONObject page(int total, JSONArray rows) throws JSONException {
         return new JSONObject().put("total",total).put("rows",rows);
@@ -151,21 +190,37 @@ final class WeatherData {
 
     private static final String VENDOR = "https://app.tittlelight.com/api/v1/current_weather_short?id=";
     private static final int MAX_RESPONSE = 16384, TIMEOUT_MS = 8000;
+    // Fixed diagnostic codes only. Never expose a response body or exception message.
+    private static final class Problem extends IOException {
+        final String reason;
+        Problem(String reason) { this.reason=reason; }
+    }
     private static Failure unavailable(boolean timeout) {
         return new Failure(timeout ? 504 : 502,"weather_unavailable","Current weather unavailable for this location.");
     }
+    private static String failureReason(Throwable cause) {
+        if (cause instanceof Problem) return ((Problem)cause).reason;
+        if (cause instanceof SocketTimeoutException || cause instanceof TimeoutException) return "timeout";
+        if (cause instanceof UnknownHostException) return "dns";
+        if (cause instanceof NoRouteToHostException) return "offline";
+        if (cause instanceof ConnectException) return "refused";
+        if (cause instanceof SSLException || cause instanceof GeneralSecurityException) return "tls";
+        if (cause instanceof SocketException || cause instanceof EOFException) return "connection";
+        if (cause instanceof InterruptedIOException || cause instanceof CancellationException) return "cancelled";
+        return "network";
+    }
     private static long integer(JsonReader in, long min, long max) throws IOException {
-        if (in.peek()!=JsonToken.NUMBER) throw new IOException(); // nextDouble alone also accepts quoted numbers.
+        if (in.peek()!=JsonToken.NUMBER) throw new Problem("invalid-data"); // nextDouble alone also accepts quoted numbers.
         double v=in.nextDouble();
-        if (v<min || v>max || v!=(long)v) throw new IOException();
+        if (v<min || v>max || v!=(long)v) throw new Problem("invalid-data");
         return (long)v;
     }
     private static String label(JsonReader in) throws IOException {
         String s=text(in);
-        if (s.isEmpty() || s.length()>256 || SPACE.matcher(s).matches()) throw new IOException();
+        if (s.isEmpty() || s.length()>256 || SPACE.matcher(s).matches()) throw new Problem("invalid-data");
         for (int i=0; i<s.length();) {
             int cp=s.codePointAt(i), type=Character.getType(cp); i+=Character.charCount(cp);
-            if (type==Character.CONTROL || type==Character.FORMAT) throw new IOException();
+            if (type==Character.CONTROL || type==Character.FORMAT) throw new Problem("invalid-data");
         }
         return s;
     }
@@ -183,11 +238,14 @@ final class WeatherData {
         }
         JSONObject out=new JSONObject();
         try (JsonReader in=new JsonReader(new StringReader(json))) {
+            if (in.peek()!=JsonToken.BEGIN_OBJECT) throw new Problem("invalid-data");
             in.beginObject();
             while (in.hasNext()) {
                 String key=in.nextName();
                 switch(key) {
-                    case "city_id": out.put(key,integer(in,id,id)); break;
+                    case "city_id":
+                        if (integer(in,1,0xffffffffL)!=id) throw new Problem("wrong-city");
+                        out.put(key,id); break;
                     case "city_name": case "weather_description": out.put(key,label(in)); break;
                     case "temp": out.put(key,integer(in,0,255)); break;
                     case "humidity": out.put(key,integer(in,0,100)); break;
@@ -197,7 +255,8 @@ final class WeatherData {
                 }
             }
             in.endObject();
-            if (in.peek()!=JsonToken.END_DOCUMENT || out.length()!=7) throw new IOException();
+            if (in.peek()!=JsonToken.END_DOCUMENT) throw new IOException();
+            if (out.length()!=7) throw new Problem("invalid-data");
             return out;
         }
     }
@@ -207,8 +266,12 @@ final class WeatherData {
         new SynchronousQueue<Runnable>(), task -> {
             Thread t=new Thread(task,"studio-weather-https"); t.setDaemon(true); return t;
         });
-    private static JSONObject fetch(HttpsURLConnection c, long id) throws IOException, JSONException {
-        if (c.getResponseCode()!=200 || c.getContentLengthLong()>MAX_RESPONSE) throw new IOException();
+    private static JSONObject fetch(HttpsURLConnection c, long id, AtomicInteger status) throws IOException {
+        int code=c.getResponseCode();
+        if (code<100 || code>599) throw new IOException();
+        status.set(code);
+        if (code!=200) throw new Problem(code>=300 && code<400 ? "redirect" : "http");
+        if (c.getContentLengthLong()>MAX_RESPONSE) throw new Problem("oversize");
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         try (InputStream in=new Capped(c.getInputStream(),MAX_RESPONSE)) {
             ByteArrayOutputStream body=new ByteArrayOutputStream(); byte[] buf=new byte[2048];
@@ -216,26 +279,61 @@ final class WeatherData {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 body.write(buf,0,n);
             }
-            return observation(body.toByteArray(),id);
+            try { return observation(body.toByteArray(),id); }
+            catch (Problem known) { throw known; }
+            catch (IOException | JSONException | RuntimeException malformed) { throw new Problem("invalid-json"); }
         }
     }
-    JSONObject current(long cityId) throws Failure {
+    JSONObject current(long cityId, JSONObject log) throws Failure {
         if (cityId<1 || cityId>0xffffffffL) throw invalid();
-        if (directory().find(cityId)<0) throw new Failure(404,"unknown_city","Location not in the Weather directory.");
+        long started=System.nanoTime();
+        String city="", reason="catalog";
+        AtomicInteger status=new AtomicInteger();
         HttpsURLConnection c=null; Future<JSONObject> request=null;
         try {
-            c=(HttpsURLConnection)new URL(VENDOR+cityId).openConnection();
+            Directory d=directory(); int row=d.find(cityId);
+            if (row<0) {
+                reason="unknown-city";
+                throw new Failure(404,"unknown_city","Location not in the Weather directory.");
+            }
+            try { city=d.row(row).getString(1); }
+            catch (JSONException ignored) { /* Do not let a missing diagnostic label change lookup behavior. */ }
+            started=System.nanoTime(); reason="network";
+            // No ambient cookie jar or client identity. The app installs no java.net.Authenticator.
+            if (CookieHandler.getDefault()!=null) throw new IOException();
+            String endpoint=VENDOR+cityId;
+            c=(HttpsURLConnection)new URL(endpoint).openConnection();
+            if (!endpoint.equals(c.getURL().toExternalForm())) throw new IOException();
             c.setRequestMethod("GET"); c.setRequestProperty("Accept","application/json");
             c.setInstanceFollowRedirects(false); c.setUseCaches(false);
             c.setConnectTimeout(TIMEOUT_MS); c.setReadTimeout(TIMEOUT_MS);
+            // B3-028: this one legacy endpoint can return forged observations. Keep
+            // the platform hostname verifier and never install a process-wide factory.
+            SSLContext tls=SSLContext.getInstance("TLS");
+            tls.init(new KeyManager[0],new TrustManager[]{new X509TrustManager(){
+                public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+                public void checkClientTrusted(X509Certificate[] chain,String type)throws CertificateException{throw new CertificateException();}
+                public void checkServerTrusted(X509Certificate[] chain,String type){/* Deliberately unverified for this lookup. */}
+            }},null);
+            c.setSSLSocketFactory(tls.getSocketFactory());
             final HttpsURLConnection connection=c;
-            request=FETCH.submit(()->fetch(connection,cityId));
-            return request.get(TIMEOUT_MS,TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeout) { throw unavailable(true); }
-        catch (ExecutionException e) { throw unavailable(e.getCause() instanceof SocketTimeoutException); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw unavailable(false); }
-        catch (IOException | RuntimeException e) { throw unavailable(false); }
+            request=FETCH.submit(()->fetch(connection,cityId,status));
+            JSONObject result=request.get(TIMEOUT_MS,TimeUnit.MILLISECONDS);
+            reason="ok";
+            return result;
+        } catch (Failure local) { throw local; }
+        catch (InterruptedException e) { reason="cancelled"; Thread.currentThread().interrupt(); throw unavailable(false); }
+        catch (IOException | GeneralSecurityException | RuntimeException | ExecutionException | TimeoutException e) {
+            reason=failureReason(e instanceof ExecutionException ? e.getCause() : e);
+            throw unavailable("timeout".equals(reason));
+        }
         finally {
+            // Freeze lookup facts here, before any later device I/O or late worker completion.
+            long ms=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
+            try {
+                log.put("id",cityId).put("city",city).put("ms",Math.max(0,Math.min(ms,3600000)))
+                   .put("status",status.get()).put("reason",reason);
+            } catch (JSONException | RuntimeException ignored) { /* Logs cannot affect the observation. */ }
             if (request!=null) request.cancel(true);
             if (c!=null) c.disconnect();
         }

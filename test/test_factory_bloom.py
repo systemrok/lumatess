@@ -7,6 +7,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'app/resources/factory-pack'
+# Pixel-exact projection oracle. test_motion_delivery compares every shipped frame.
+MASTERS = ROOT / 'test/fixtures/preview-masters/app/resources/factory-pack'
 
 
 def digest(data):
@@ -22,6 +24,52 @@ def load_generator():
 
 
 class FactoryBloom(unittest.TestCase):
+    def test_complete_first_batch_source_windows(self):
+        rows = {r['id']: r for r in json.loads((PACK/'manifest.json').read_bytes())['animations']}
+        # Six full catalog cycles. The three recorded RGB ranges respectively contain
+        # the grow/fade cycle, the magenta heart's exit, and three launches through clear.
+        cases = {94: (0, 68, 110), 95: (0, 72, 110), 96: (0, 68, 110),
+                 101: (0, 76, 110), 103: (0, 68, 110), 104: (0, 84, 110),
+                 2188: (9, 134, 11), 4694: (261, 660, 22), 2369: (648, 872, 75)}
+        for id_, (start, stop, ms) in cases.items():
+            with self.subTest(id=id_):
+                r = rows[id_]
+                pages = list(range(start, stop))
+                self.assertEqual(r['samplePages'], pages)
+                self.assertEqual(r['motionPages'], pages)
+                self.assertEqual(r['motionFrameDurationsMs'], [ms]*len(pages))
+                self.assertEqual(r['motionDurationMs'], ms*len(pages))
+                if id_ < 200:
+                    frames = json.loads((PACK/r['original']).read_bytes())
+                    self.assertEqual(pages, [f['order'] for f in frames])
+
+    def test_snow_motion_follows_a_complete_observed_descent(self):
+        row = next(r for r in json.loads((PACK/'manifest.json').read_bytes())['animations'] if r['id'] == 3891)
+        for key, pin in [('original', 'c2225b276097f73430f81352341c2d2363fa1e41ac0127038262ee90c66684bd'),
+                         ('poster', 'ac88ca537d74ed9d24631790b409e0e239035d8bd474b8a2ebe0bcae0e9a65dc')]:
+            self.assertEqual(digest((PACK/row[key]).read_bytes()), pin)
+            self.assertEqual(row['sha256' if key == 'original' else 'posterSha256'], pin)
+        # Firmware 2.10 snow-completion-r4/handoffs.gz: slot 8 at (x=5,z=5)
+        # descends y=7..0, then fades on the floor at y=-1. One step per 99 pages.
+        # Start at the unchanged poster; include both floor phases before looping.
+        pages = list(range(390456, 391347))
+        self.assertEqual(row['motionPages'], pages, 'Snow excerpt must include the descent, not just one step')
+        self.assertEqual(row['samplePages'], pages)
+        self.assertEqual(row['posterPage'], pages[0])
+        self.assertEqual(row['windowSha256'], '7926e02b8cd1025c2dd04b44a8774aa23674663b413e5679fe581c0bea01548a')
+        self.assertEqual(row['motionFrameDurationsMs'], [11]*len(pages))
+        self.assertEqual(row['motionDurationMs'], 9801)
+        self.assertEqual(digest((PACK/row['motion']).read_bytes()), row['motionSha256'])
+        # Reference optics applied to every captured RGB page, independent of the WebP.
+        sequence = hashlib.sha256()
+        with Image.open(PACK/row['motion']) as clip:
+            self.assertEqual(getattr(clip, 'n_frames', 1), len(pages))
+            for i in range(len(pages)):
+                clip.seek(i)
+                sequence.update(hashlib.sha256(clip.convert('RGB').tobytes()).digest())
+                self.assertEqual(clip.info['duration'], 11, pages[i])
+        self.assertEqual(sequence.hexdigest(), '5baec7181e4606877906f03dc28adeb6ed539274280a9015eadca936c713d2df')
+
     def test_fireworks_poster_is_approved_bloom_and_matches_motion(self):
         row = next(r for r in json.loads((PACK / 'manifest.json').read_bytes())['animations'] if r['id'] == 2369)
         index = row['motionPages'].index(row['posterPage'])
@@ -49,7 +97,7 @@ class FactoryBloom(unittest.TestCase):
                     still_only.append(row['id'])
                     rollup.update(hashlib.sha256(hashlib.sha256(pixels).digest()).digest())
                     continue
-                with Image.open(PACK / row['motion']) as clip:
+                with Image.open(MASTERS / row['motion']) as clip:
                     self.assertEqual(clip.size, (256, 224))
                     self.assertEqual(clip.info['loop'], 0)
                     self.assertEqual(clip.n_frames, len(row['motionPages']))
@@ -65,17 +113,17 @@ class FactoryBloom(unittest.TestCase):
                             self.assertEqual(rgb, pixels)
                     rollup.update(sequence.digest())
                     frames += clip.n_frames
-        self.assertEqual((unavailable, still_only, frames), ([4687], [3229, 3886, 3887], 6254))
+        self.assertEqual((unavailable, still_only, frames), ([4687], [3229, 3886, 3887], 7735))
         # Rendered independently from the source pages, using the reference optics.
-        self.assertEqual(rollup.hexdigest(), '542b90bb6703db857ac60d3df53d449d23ad707ea5db00c60504461e74d10460')
+        self.assertEqual(rollup.hexdigest(), '3dc75dd06bb730b8894519e547ad7ddb55b0c27486567a1c5072f58f2b3ec5c3')
         # Original catalog and source/timing contract, with only derived file hashes removed.
         for row in manifest['animations']:
             for key in ('posterSha256', 'motionSha256'):
                 row.pop(key, None)
         def catalog_digest():
             return digest(json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode())
-        self.assertEqual(catalog_digest(), 'bd5cc3443ec5e291b8083148a4a437847c2789f6491ff4f6a26a508f4aeada79')
-        # Reversing only the approved wording changes must recover the original pin.
+        self.assertEqual(catalog_digest(), 'e0d30c5998cf565cb29066e5bb7795f3f470d3ffaf1e451ba6fb81aeb85ac7da')
+        # Reversing only the approved wording changes must recover the legacy-worded catalog pin.
         descriptions = titles = 0
         for row in manifest['animations']:
             description = row.get('previewDescription', '')
@@ -86,7 +134,7 @@ class FactoryBloom(unittest.TestCase):
                 titles += 1
                 row['name'] = 'Color Cube'
         self.assertEqual((descriptions, titles), (116, 1))
-        self.assertEqual(catalog_digest(), '77728faec8010af8192a56137e1fab6769a7796293259993831909738bfcef52')
+        self.assertEqual(catalog_digest(), 'b8f09d32e25b9b85e75f037cd9e4715830b6342a7f675950c3cd7d443f3fd634')
 
     def test_generator_rejects_ambiguous_source_bytes(self):
         import tempfile

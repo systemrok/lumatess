@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit;
 /** Read-only kernel evidence on the selected interface, never a browser/scan cache.
  * Android may deny both interfaces. An unreadable neighbor is not a verified MAC. */
 final class NeighborProof {
-    private static boolean mac(String m){return m!=null && m.matches("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}") && !m.equals("00:00:00:00:00:00") && (Integer.parseInt(m.substring(0,2),16)&1)==0;}
+    static boolean mac(String m){return m!=null && m.matches("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}") && !m.equals("00:00:00:00:00:00") && (Integer.parseInt(m.substring(0,2),16)&1)==0;}
     static String parse(String text,String ip,String iface,boolean arp){
         String found="";int matches=0;
         for(String line:text.split("\\r?\\n")){

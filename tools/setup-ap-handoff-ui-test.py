@@ -37,7 +37,7 @@ class Handoff(fixture['Wizard']):
         self.button('Still blinking purple').click()
         expect(dialog.get_by_role('status')).to_contain_text('Tittle-AP')
         expect(dialog).not_to_contain_text('No Tittle found')
-        self.button('Close').click(); self.button('Set up a Tittle').click(); self.button('Resume AP setup').click()
+        self.button('Close').click(); self.button('Set up a new Tittle').click(); self.button('Resume AP setup').click()
         expect(dialog.get_by_role('status')).to_contain_text('Tittle-AP')
         self.assertEqual(self.counts(), {'writes':writes,'searches':0})
         button='Purple stopped' if scenario=='ack' else 'Search home Wi-Fi instead'
@@ -101,7 +101,7 @@ class Handoff(fixture['Wizard']):
         dialog=self.begin('ack'); real_status=self.responses['setup/status'];self.responses['setup/status']=None
         expect(dialog.get_by_role('status')).to_contain_text('unknown')
         expect(dialog).not_to_contain_text('Rejoin your home Wi-Fi.')
-        self.button('Close').click();self.button('Set up a Tittle').click();self.button('Resume AP setup').click()
+        self.button('Close').click();self.button('Set up a new Tittle').click();self.button('Resume AP setup').click()
         self.responses['setup/status']=real_status
         self.button('Check setup status').evaluate('(b)=>{b.click();b.click()}')
         expect(dialog).to_contain_text('acknowledged')
@@ -115,7 +115,7 @@ class Handoff(fixture['Wizard']):
         job_id=next(c[3]['id'][0] for c in self.calls if c[0]=='setup/status')
         self.responses['setup/status']={'state':'failed','id':job_id}
         self.button('Check setup status').click();expect(dialog.get_by_role('status')).to_contain_text('failed')
-        self.button('Done').click(); self.button('Set up a Tittle').click()
+        self.button('Done').click(); self.button('Set up a new Tittle').click()
         expect(self.button('Resume AP setup')).to_have_count(0)
         self.assertEqual(self.counts(),{'writes':[7,9],'searches':0})
 

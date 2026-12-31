@@ -59,7 +59,7 @@ public final class AnalogClockTraceTest {
         try{
             CachedModes.Result r=modes.start(ip,token,"analog",CachedModes.clock("analog",72,2028,1,2,3,4,5),link,true,trace);
             check(code==null && r.modeAckVerified && !r.uploadAckVerified && r.uploadPackets==0,"false success");
-        }catch(CachedModes.Failure e){check(e.code.equals(code),fault+" public code: "+e.code);}
+        }catch(CachedModes.Failure e){check(e.code.equals(code),fault+" public code: "+e.code);check(e.writeAttempted==(writes!=0),fault+" wrong write receipt");}
         String snapshot=trace.summary();Map<String,String> fields=new HashMap<>();
         for(String pair:snapshot.split(" ")){String[] kv=pair.split("=",2);fields.put(kv[0],kv[1]);}
         check(wire.attempts==writes && wire.statusWrites==(fault.equals("lan")||fault.equals("open")?0:1),"wrong write count");
@@ -91,7 +91,7 @@ public final class AnalogClockTraceTest {
             scenario(minor,"malformed","00000000000000","read","malformed","00000000000000","mode_ack_unverified",1);
             scenario(minor,"data","00003401010d0a","read","data-request","00003401010d0a","data_required",1);
             for(String where:new String[]{"write","flush"})scenario(minor,where,"",where,"io-error","","mode_ack_unverified",1);
-            scenario(minor,"queued","","before-write","io-error","","mode_ack_unverified",0);
+            scenario(minor,"queued","","before-write","io-error","","preflight_failed",0);
             scenario(minor,"wrong-status","","status","unverified","","status_unverified",0);
             scenario(minor,"open","","open","unverified","","preflight_failed",0);
             scenario(minor,"lan","","lan","unverified","","selection_changed",0);

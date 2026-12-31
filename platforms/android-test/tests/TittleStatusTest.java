@@ -26,6 +26,14 @@ public final class TittleStatusTest {
     }
     static void parser() throws Exception {
         verify(TittleStatus.parse(SHORT)); verify(TittleStatus.parse(LONG));
+        check(TittleStatus.parse(SHORT).storageUsedTenthsMiB == null, "unknown short layout");
+        for (int[] row : new int[][]{{0,0,0},{1,1,11},{4,2,42},{15,8,158},{16,0,160},{16,1,-1},{4,10,-1},{255,0,-1}}) {
+            byte[] frame=LONG.clone(); frame[4]=(byte)row[0]; frame[5]=(byte)row[1];
+            Integer used=TittleStatus.parse(frame).storageUsedTenthsMiB;
+            check(row[2]<0 ? used==null : Integer.valueOf(row[2]).equals(used), "optional 2.10 usage");
+        }
+        byte[] older=LONG.clone(); older[2]=5;
+        check(TittleStatus.parse(older).storageUsedTenthsMiB==null,"never infer 2.5 storage");
         for (byte[] bad : new byte[][] {hex("6001000d0a"), hex("000010000d0a"),
                 hex("70045370696e2d52000200000000610a5800610d0a"), new byte[0],
                 Arrays.copyOf(LONG,30), Arrays.copyOf(LONG,28)}) refused(() -> TittleStatus.parse(bad));

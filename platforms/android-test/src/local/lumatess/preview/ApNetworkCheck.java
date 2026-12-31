@@ -15,8 +15,13 @@ final class ApNetworkCheck {
         LOCATION_OFF("Device Location is off. Turn it on to read the connected Wi-Fi name."),
         NO_WIFI("No connected Wi-Fi is visible to the app. Stay connected even without internet. "),
         MULTIPLE_WIFI("More than one Wi-Fi network is visible. Disconnect the other Wi-Fi connection and retry."),
-        VPN("A VPN or mixed transport is visible. The app will not bypass it; use an approved direct Wi-Fi connection."),
+        VPN("Use a single direct Wi-Fi connection, then retry."),
         NOT_DEFAULT("Home discovery needs the joined home Wi-Fi to be the active network."),
+        HOME_BAND("Reconnect to your home Wi-Fi with a visible network name, radio and known band, then retry."),
+        SETUP_HOTSPOT("You’re connected to Tittle-AP. Reconnect to your home Wi-Fi and retry."),
+        UNKNOWN_BAND("Android couldn’t confirm a supported Wi-Fi band. Connect to 2.4 GHz Wi-Fi and retry."),
+        CROSS_IDENTITY("Android needs to show the current Wi-Fi name and radio address for cross-band setup. Check precise location access or switch to 2.4 GHz Wi-Fi."),
+        UNSUPPORTED_IDENTITY("Android reported a Wi-Fi name or radio identifier that Smart setup cannot use. Check the network and retry."),
         PENDING("Android did not supply the Wi-Fi connection details in time. Wait for the join to finish and retry."),
         NO_INFO("Android did not supply Wi-Fi radio information for this connection. Wait for the join and check app permissions."),
         BLOCKED("Android reports this network is blocked for the app. Check app Network access and network restrictions."),
@@ -63,6 +68,33 @@ final class ApNetworkCheck {
         if(expected==null||!("\""+expected+"\"").equals(ssid))throw new Failure(Reason.WRONG_SSID);
         if(!ApLinkProof.radio(ssid,expected,bssid))throw new Failure(Reason.BSSID_HIDDEN);
         return bssid.toLowerCase(java.util.Locale.ROOT);
+    }
+    // Ephemeral permission for one finish only. The caller also needs a fresh
+    // ApWifiLink (SSID, unique interface/source, scoped gateway and direct route).
+    static final class Rejoin {
+        private final String original;
+        final long deadline;
+        private boolean claimed,revoked;
+        Rejoin(String original,long deadline){this.original=original;this.deadline=deadline;}
+        private boolean same(String radio,long now){
+            return !revoked && now<deadline && ApLinkProof.validRadio(original)
+                && original.equalsIgnoreCase(radio);
+        }
+        synchronized boolean matches(String radio,long now){return !claimed && same(radio,now);}
+        synchronized boolean claim(String radio,long now){
+            if(!matches(radio,now))return false;
+            claimed=true;return true;
+        }
+        synchronized boolean authorized(String radio,long now){return claimed && same(radio,now);}
+        // -1 rejects stale or incomplete proof. Zero skips only the wait: the
+        // Tittle will still address callbacks to the IPv4 in the submission.
+        synchronized long reportUntil(String radio,byte[] submitted,byte[] current,long now,long finishBy){
+            if(!authorized(radio,now) || now>=finishBy || submitted==null || submitted.length!=4 ||
+               current==null || current.length!=4)return -1;
+            if(!java.util.Arrays.equals(submitted,current))return 0;
+            return Math.min(Math.min(deadline,finishBy),now+11000);
+        }
+        synchronized void revoke(){revoked=true;}
     }
     interface Read<T>{T get()throws Failure;}
     static <T>T await(Read<T> read,BooleanSupplier cancelled,int ms)throws Failure {

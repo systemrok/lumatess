@@ -6,11 +6,11 @@ const modes=src('CachedModes'), bridge=src('LocalStudio'), socket=src('ModeSocke
 function ordered(text,...needles){let at=-1;for(const n of needles){at=text.indexOf(n,at+1);assert.notEqual(at,-1,`missing or out of order: ${n}`);}}
 
 test('standalone Analog only: one private trace; no bridge receipt or status/upload payload',()=>{
-  ordered(bridge,'if(op.equals("studio/modes/start"))','"analog".equals(slug) ? new AnalogClockTrace()', 'modes.start(ip.getHostAddress()', 'return openBound(cm,bound,ip,deadline);', '},cacheOnly,trace)', 'finally', 'saveAnalogTrace(trace)');
+  ordered(bridge,'if(op.equals("studio/modes/start"))','"analog".equals(slug) ? new AnalogClockTrace()', 'modes.start(ip.getHostAddress()', 'return openBound(cm,bound,ip,deadline);', '},cacheOnly,trace,renew,receipt.mode)', 'finally', 'saveAnalogTrace(trace)');
   ordered(bridge,'private static ModeSocket openBound(', 'return new ModeSocket(boundSocket(cm,bound,ip,deadline));', 'private static Socket boundSocket(', 'connectBound(socket,cm,bound,ip,deadline);return socket;');
   ordered(bridge,'private void saveAnalogTrace(', 'getSharedPreferences("analog-clock-engineering-v1",', 'MODE_PRIVATE', '.putString(trace.slot(),trace.summary())', '.apply()');
   assert.doesNotMatch(bridge,/out\.put\([^;]*trace|result\.put\([^;]*trace|Log\.[deivw]\(/);
-  ordered(modes,'session.exchange(TittlePackets.status(),step(end),beforeSelect)', 'trace.firmware=p.firmware', 'session.exchangeSelection(command,step(end),beforeSelect,trace)', 'afterSelect.check()', 'session.exchange(packets.get(index),step(end),afterSelect)');
+  ordered(modes,'session.exchange(TittlePackets.status(),renewing?step(end,TittleStatus.BUDGET_MS):step(end),preflight)', 'trace.firmware=p.firmware', 'session.exchangeSelection(command,step(end,row.op==0x34?5000:2500),atWrite,trace)', 'afterSelect.check()', 'session.exchange(packets.get(index),step(end),afterSelect)');
 });
 
 test('wire snapshot follows the guard, write, flush and incremental reply before any rejection',()=>{
@@ -33,8 +33,11 @@ test('EOF, timeout and partial prefixes survive without fallback reads or anothe
 });
 
 test('preflight is not a selection write and all non-selection exchanges omit capture',()=>{
-  ordered(modes,'trace.phase="asset"','row.snapshot(assets)','trace.phase="lan"','beforeSelect.check()','trace.phase="open"','io.open(step(end))','trace.phase="status"','session.exchange(TittlePackets.status()', 'TittleStatus.parse(status).firmware','trace.phase="before-write"','beforeSelect.check()','session.exchangeSelection(');
-  assert.match(socket,/byte\[\] exchange\([^{}]+\{\s*return exchangeWire\(packet,end,guard,null\);/);
+  ordered(modes,'trace.phase="asset"','row.snapshot(assets)','trace.phase="lan"','preflight.check()','trace.phase="open"','io.open(step(end))','trace.phase="status"','session.exchange(TittlePackets.status()', 'TittleStatus.parse(status)','trace.phase="before-write"','beforeSelect.check()','session.exchangeSelection(');
+  assert.match(socket,/byte\[\] exchange\([^{}]+\{\s*return exchangeWire\(packet,end,guard,null,false\);/);
+  assert.match(socket,/byte\[\] exchangeWeather25\([^{}]+\{\s*return exchangeWire\(packet,end,guard,null,true\);/);
+  ordered(socket,'byte[] deviceInfo(', 'return exchangeExact(new byte[]{0x70,3,13,10},length,end,guard);',
+    'byte[] exchangeExact(', 'return exchangeWire(packet,end,guard,null,false,length);');
   assert.match(modes,/if\(!"analog"\.equals\(slug\)\)trace=null/);
   const detail=src('AnalogClockTrace');
   assert.match(detail,/private long writeUs=-1,flushUs=-1,readUs=-1,firstByteUs=-1,lastByteUs=-1,endUs=-1/);

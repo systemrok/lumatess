@@ -95,7 +95,7 @@ test('changed or malformed observations and unverified statuses stop before the 
     const f=activation({get:()=>new Response(JSON.stringify(data))});
     const [s,v]=await f.request(start,{...params,selection:await f.probe()});assert.equal(s,502);assert.equal(v.code,'weather_unavailable');assert.deepEqual(f.targets,[]);
   }
-  for(const bad of [Buffer.from('6002070d0a','hex'),Buffer.from(status).fill(8,2,3),Buffer.from(status).fill(3,1,2)]){
+  for(const bad of [Buffer.from('6002070d0a','hex'),Buffer.from(status).fill(5,2,3),Buffer.from(status).fill(3,1,2)]){
     const f=activation({reply:()=>bad});const body={...params,selection:await f.probe()};
     const [s,v]=await f.request(start,body);assert.equal(s,502);assert.equal(v.code,'status_unverified');
     assert.equal((await f.request(start,body))[1].code,'selection_required');assert.deepEqual(f.frames,['6001000d0a']);
@@ -113,10 +113,12 @@ test('reselection during status or before a late ACK cannot authorize the old se
   }
 });
 
-test('silent, short, malformed, wrong-opcode, negative, and extended ACKs never confirm or retry',async()=>{
-  for(const hex of ['', '00000d0a','0000b0000d','000041000d0a','0000b0010d0a','0000b0000d0a00','0001b0000d0a']){
-    const f=activation({reply:p=>p[0]===0x60?status:Buffer.from(hex,'hex')});
-    const [s,v]=await f.request(start,{...params,selection:await f.probe()});assert.equal(s,502,hex);
+test('silent, incomplete, malformed, wrong-opcode, negative, and extended ACKs never confirm or retry',async()=>{
+  for(const minor of [5,10])for(const hex of ['', '00000d','00010d0a','00000d0a00','00000d0a0d0a',
+      '0000b0000d','000041000d0a','0000b0010d0a','0000b0000d0a00','0001b0000d0a',...(minor===5?[]:['00000d0a'])]){
+    const fresh=Buffer.from(status);fresh[2]=minor;
+    const f=activation({reply:p=>p[0]===0x60?fresh:Buffer.from(hex,'hex')});f.state.probeMinor=minor;
+    const [s,v]=await f.request(start,{...params,unit:'C',selection:await f.probe()});assert.equal(s,502,hex);
     assert.equal(v.code,'weather_ack_unverified');assert.equal(v.ok,false);assert.equal(v.weatherAckVerified,false);
     assert.equal(f.targets.length,1);assert.equal(f.frames.length,2);assert.equal(f.count(),1);
   }
@@ -130,7 +132,7 @@ test('unverified Weather reports the requested unit, status firmware, local writ
     const f=activation({reply:p=>p[0]===0x60?status:Buffer.from(hex,'hex')});
     const [s,v]=await f.request(start,{...params,selection:await f.probe()});
     assert.equal(s,502);assert.equal(v.code,'weather_ack_unverified');assert.equal(v.weatherAckVerified,false);
-    assert.equal(v.error,`Weather °F request (firmware 2.7): locally written; ${evidence}. Display not verified; no retry.`);
+    assert.equal(v.error,`Weather °F request (firmware 2.7): locally written; ${evidence}. No retry.`);
     assert.equal(f.frames.length,2);assert.equal(f.targets.length,1);
   }
 });
@@ -155,17 +157,19 @@ test('a disconnected Weather write never borrows the flushed status receipt or d
   }
 });
 
-test('real HTTP and fragmented TCP on loopback: browsing opens no cube connection; one start opens exactly one',async t=>{
+for(const [minor,ack] of [[10,weatherAck],[5,weatherAck],[5,Buffer.from('00000d0a','hex')]])
+test(`2.${minor} Weather on loopback: ${ack.length}-byte ACK for one Celsius request on the status socket`,async t=>{
+  const fresh=Buffer.from(status);fresh[2]=minor;
   let sessions=0,lookups=0;const frames=[],targets=[];
   async function listen(server){server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));return server.address().port;}
   const port=await listen(net.createServer(socket=>{
     sessions++;let buf=Buffer.alloc(0);socket.on('data',part=>{
       buf=Buffer.concat([buf,part]);const n=buf[0]===0x60?5:17;if(buf.length<n)return;
-      assert.equal(buf.length,n);frames.push(buf.toString('hex'));const out=buf[0]===0x60?status:weatherAck;
+      assert.equal(buf.length,n);frames.push(buf.toString('hex'));const out=buf[0]===0x60?fresh:ack;
       buf=Buffer.alloc(0);socket.write(out.subarray(0,3));setTimeout(()=>socket.write(out.subarray(3)),10);
     });
   }));
-  const api=createStudioServer({deviceProtocol:{probeTittle:async ipAddress=>({ipAddress,source:'device-status',firmwareVersionHigh:2,firmwareVersionLow:7})},
+  const api=createStudioServer({deviceProtocol:{probeTittle:async ipAddress=>({ipAddress,source:'device-status',firmwareVersionHigh:2,firmwareVersionLow:minor})},
     modeOptions:{bundled:true,neighbor:async()=>null},weatherOptions:{
       fetchImpl:async()=>{lookups++;return new Response(JSON.stringify(observation));},
       connect:opts=>{targets.push(opts);return net.createConnection({host:'127.0.0.1',port});}}});
@@ -175,8 +179,8 @@ test('real HTTP and fragmented TCP on loopback: browsing opens no cube connectio
   assert.deepEqual(await (await fetch(origin+current+'?id='+cityId)).json(),observation);
   assert.equal(sessions,0);assert.equal(lookups,1);
   const probe=await (await post('/api/probe',{ip})).json(), selection=probe.device.modeSelection;
-  const res=await post(start,{...params,selection});assert.equal(res.status,200);
-  assert.deepEqual(await res.json(),{ok:true,weatherAckVerified:true,cityId,unit:'F',observation});
-  assert.deepEqual(frames,['6001000d0a','b00028571f010261522c01000000000d0a']);
+  const res=await post(start,{...params,unit:'C',selection});assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),{ok:true,weatherAckVerified:true,cityId,unit:'C',observation});
+  assert.deepEqual(frames,['6001000d0a','b00028571f010261522c00000000000d0a']);
   assert.equal(sessions,1);assert.equal(lookups,2);assert.deepEqual(targets,[{host:ip,port:9999,family:4}]);
 });

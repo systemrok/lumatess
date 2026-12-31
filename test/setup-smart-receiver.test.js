@@ -4,12 +4,14 @@ import {EventEmitter} from 'node:events';
 import {setImmediate as turn} from 'node:timers/promises';
 import * as smart from '../app/src/setup-smart.js';
 import {Readable} from 'node:stream';
+import os from 'node:os';
+import {syncBuiltinESMExports} from 'node:module';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createStudioServer} from '../app/src/server.js';
 
 const row={interface:'Fixture Wi-Fi',address:'192.168.20.4',netmask:'255.255.255.0'};
-const [sender]=await smart.smartNetworks({platform:'win32',read:()=>[],list:()=>[row]});
+const [sender]=await smart.smartNetworks({platform:'win32',read:()=>[{interface:row.interface,localIp:row.address,band:'2.4'}],list:()=>[row]});
 function fixture(overrides={}) {
   const binds=[],timers=new Map(); let closes=0;
   const socket=new EventEmitter();
@@ -65,18 +67,25 @@ test('cancellation during profile lookup prevents a late bind; timeout/error/abo
 });
 
 // Exercise the actual HTTP router with in-memory request/response streams: no listener.
-function request(server,action,{method='POST',origin='http://127.0.0.1',token='fixture',type='application/json',body={choice:sender.choice},response}={}) {
+function request(server,action,{method='POST',origin='http://127.0.0.1',token='fixture',type='application/json',
+  body={choice:sender.choice},response,remoteAddress='127.0.0.1',localPort=80}={}) {
   const req=Readable.from([Buffer.from(JSON.stringify(body))]);
-  Object.assign(req,{url:'/api/setup/'+action,method,rawHeaders:['Host','127.0.0.1'],headers:{host:'127.0.0.1',origin,'x-fixture':token,'content-type':type}});
+  Object.assign(req,{url:'/api/setup/'+action,method,socket:{remoteAddress,localPort},
+    rawHeaders:['Host','127.0.0.1'],headers:{host:'127.0.0.1',origin,'x-fixture':token,'content-type':type}});
   return new Promise(resolve=>{const res=response??new EventEmitter();Object.assign(res,{setHeader(){},writeHead(n){this.status=n;},end(s){resolve([this.status,JSON.parse(s)]);}});server.emit('request',req,res);});
 }
-test('preparation is a native Windows same-origin POST; rejects extra fields and concurrent sends',async()=>{
+test('preparation is a native Windows same-origin POST; rejects extra fields and concurrent sends',async t=>{
+  // Server startup also captures a diagnostic interface inventory.
+  const inventory=t.mock.method(os,'networkInterfaces',()=>({}));
+  syncBuiltinESMExports();
+  t.after(()=>{inventory.mock.restore();syncBuiltinESMExports();});
   let release,signal,count=0;
   const options={desktopModes:true,desktopPlatform:'win32',authorizeClient:req=>req.headers['x-fixture']==='fixture',setupOptions:{prepareSmartReceiver:(choice,s)=>{
     assert.equal(choice,sender.choice);count++;signal=s;return new Promise(r=>{release=r;});}}};
   const s=createStudioServer(options);
   assert.equal((await request(s,'capabilities',{method:'GET'}))[1].smartReceiverCheck,true);
-  for(const [args,status] of [[{method:'GET'},405],[{origin:''},403],[{token:''},403],[{type:'text/plain'},415],[{body:{choice:sender.choice,address:row.address}},400],[{body:{choice:'x'}},400]])
+  for(const [args,status] of [[{method:'GET'},405],[{origin:''},403],[{remoteAddress:'192.0.2.1'},403],[{localPort:81},403],
+    [{token:''},403],[{type:'text/plain'},415],[{body:{choice:sender.choice,address:row.address}},400],[{body:{choice:'x'}},400]])
     assert.equal((await request(s,'smart-prepare',args))[0],status);
   assert.equal(count,0);
   const response=new EventEmitter(),p=request(s,'smart-prepare',{response});await turn();assert.equal(count,1);

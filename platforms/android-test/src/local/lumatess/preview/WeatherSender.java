@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit;
 /** A single transaction on the selected Wi-Fi stream. No generic ACK, cache fill or retry. */
 final class WeatherSender {
     private WeatherSender() {}
-    private static final byte[] ACK={0,0,(byte)0xb0,0,13,10};
+    private static final byte[] ACK={0,0,(byte)0xb0,0,13,10}, ACK_25={0,0,13,10};
     private static long step(long end){return Math.min(end,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(2500));}
 
     static void send(long id,int icon,int temp,int humidity,int brightness,String unit,
@@ -32,9 +32,11 @@ final class WeatherSender {
             TittleStatus.Reply fresh=TittleStatus.parse(session.exchange(TittlePackets.status(),step(end),check));
             if(!fresh.firmware.startsWith("2."))throw new IOException("Unsupported firmware.");
             identity.accept(fresh);
-            byte[] reply=session.exchange(command,step(end),()->{check.check();attempted[0]=true;});
+            boolean shortWeatherAck="2.5".equals(fresh.firmware);
+            CachedModes.Guard beforeWrite=()->{check.check();attempted[0]=true;};
+            byte[] reply=shortWeatherAck?session.exchangeWeather25(command,step(end),beforeWrite):session.exchange(command,step(end),beforeWrite);
             check.check();
-            if(!Arrays.equals(reply,ACK))throw new IOException("Unexpected Weather reply.");
+            if(!Arrays.equals(reply,ACK) && !(shortWeatherAck && Arrays.equals(reply,ACK_25)))throw new IOException("Unexpected Weather reply.");
         }catch(CachedModes.Failure e){throw e;}
         catch(IOException e){
             check.check();

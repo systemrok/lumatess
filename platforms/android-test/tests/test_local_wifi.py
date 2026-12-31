@@ -33,7 +33,7 @@ class LocalWifiTest(unittest.TestCase):
         # re-open offline UI only once, without using any result extras as a control target.
         begin=activity.split('void openApSetup(',1)[1].split('private void open(',1)[0]
         self.assertIn('local!=sender',begin);self.assertIn('startActivityForResult',begin);self.assertIn('dispose();',begin)
-        self.assertIn('requestCode==AP_SETUP && web==null',begin);self.assertIn('open(ServerBase.OFFLINE)',begin)
+        self.assertIn('requestCode==NATIVE_SETUP && web==null',begin);self.assertIn('open(ServerBase.OFFLINE)',begin)
         self.assertNotIn('getExtras(',begin)
 
     def test_actual_peer_guard(self):
@@ -42,7 +42,7 @@ class LocalWifiTest(unittest.TestCase):
             for name, body in STUBS.items():
                 p=d/(name+'.java');p.write_text('package android.net; public class '+name+'{'+body+'}');sources.append(p)
             build=d/'Build.java';build.write_text('package android.os; public class Build{public static class VERSION{public static int SDK_INT=35;}}')
-            subprocess.run(['javac','--release','8','-Xlint:-options','-encoding','UTF-8','-d',d,*sources,build,SRC/'WifiPeer.java',SRC/'TittleStatus.java',HERE/'fakes/LocalWifiHarness.java'],check=True)
+            subprocess.run(['javac','--release','8','-Xlint:-options','-encoding','UTF-8','-d',d,*sources,build,SRC/'WifiPeer.java',SRC/'ApNetworkCheck.java',SRC/'ApLinkProof.java',SRC/'TittleStatus.java',HERE/'fakes/LocalWifiHarness.java'],check=True)
             subprocess.run(['java','-ea','-cp',d,'local.lumatess.preview.LocalWifiHarness'],check=True)
 
 if __name__=='__main__': unittest.main()

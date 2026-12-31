@@ -9,6 +9,8 @@ import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /** The whole wire vocabulary of this preview. No discovery, fallback probe or control commands. */
@@ -16,9 +18,38 @@ final class TittleStatus {
     private TittleStatus() {}
     static final int PORT = 9999;
     static final int BUDGET_MS = 3500;
+
+    // Timing only. Never substitute these ephemeral addresses for a fresh identity check.
+    private static final Map<InetAddress,Long> statusAfter=new HashMap<>();
+    static synchronized void noteIdentityReply(InetAddress peer){
+        long now=System.nanoTime();
+        statusAfter.values().removeIf(until->until-now<=0);
+        statusAfter.put(peer,now+TimeUnit.MILLISECONDS.toNanos(250));
+    }
+    static void awaitStatus(InetAddress peer,long deadline)throws IOException {
+        for(;;){
+            long delay;
+            synchronized(TittleStatus.class){
+                Long until=statusAfter.get(peer);
+                if(until==null)return;
+                delay=until-System.nanoTime();
+                if(delay<=0){statusAfter.remove(peer);return;}
+                if(until-deadline>=0)throw new SocketTimeoutException("Status check timed out.");
+            }
+            // Do not block another Tittle or sleep beyond the existing deadline.
+            try{TimeUnit.NANOSECONDS.sleep(delay);}
+            catch(InterruptedException interrupted){
+                Thread.currentThread().interrupt();throw new IOException("Status check interrupted.");
+            }
+            remaining(deadline);
+        }
+    }
     static final class Reply {
         final String firmware, name;
-        private Reply(String firmware, String name) { this.firmware = firmware; this.name = name; }
+        final Integer storageUsedTenthsMiB;
+        private Reply(String firmware, String name, Integer used) {
+            this.firmware = firmware; this.name = name; this.storageUsedTenthsMiB = used;
+        }
     }
     private static IOException invalid() { return new IOException("Not a supported Tittle status reply."); }
 
@@ -37,7 +68,12 @@ final class TittleStatus {
             i += Character.charCount(c);
         }
         if (name.trim().isEmpty()) throw invalid();
-        return new Reply((frame[1] & 255) + "." + (frame[2] & 255), name);
+        String firmware = (frame[1] & 255) + "." + (frame[2] & 255);
+        // Advisory only. A malformed reading must not invalidate the status itself.
+        int digit = frame[5] & 255;
+        int used = (frame[4] & 255) * 10 + digit;
+        boolean hasUsage = n == 29 && "2.10".equals(firmware) && digit < 10 && used <= 160;
+        return new Reply(firmware, name, hasUsage ? used : null);
     }
 
     static Inet4Address privateIP(String text) throws IOException {

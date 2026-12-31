@@ -1,9 +1,10 @@
+import {tcpTraffic} from './network-log.js';
 import {isIPv4, Socket} from 'node:net';
 import {networkInterfaces} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {win32} from 'node:path';
-import {createDeviceStatusPacket,parseDeviceStatus,TITTLE_TCP_PORT} from './tittle-protocol.js';
+import {createDeviceStatusPacket,parseDeviceStatus,TITTLE_TCP_PORT,waitForStatus,statusDelayMs} from './tittle-protocol.js';
 import {readWindowsNeighbor} from './setup-smart-completion.js';
 import {readMacNeighbor} from './setup-mac.js';
 
@@ -17,11 +18,12 @@ export function usableMac(mac) {
 
 // Observe from socket creation: buffered or unsolicited bytes are not a FIN receipt.
 const ACK = Buffer.from([0, 0, 13, 10]);
-export function observeFinAck(socket) {
+export function observeFinAck(socket,observeRead) {
   let armed = false, invalid = false, received = 0;
   const { promise, resolve } = Promise.withResolvers();
   const fail = () => { invalid = true; resolve(false); };
   socket.on('data', chunk => {
+    observeRead?.('receive',chunk.length);
     if (!armed || !chunk.equals(ACK.subarray(received, received + chunk.length))) return fail();
     received += chunk.length;
     if (received === ACK.length) resolve(true);
@@ -90,11 +92,12 @@ export async function readDirectRoute({ip,localIp,netmask,interface:name,signal,
       flags.every(f=>['UP','DONE','STATIC','CLONING','PRCLONING','IFSCOPE','IFREF'].includes(f));
   } catch {return false;}
 }
-function observeStatus(socket) {
+function observeStatus(socket,observeRead) {
   let sent=false, invalid=false, length=0;
   const frame=Buffer.alloc(29), {promise,resolve}=Promise.withResolvers();
   const fail=()=>{invalid=true;resolve(null);};
   socket.on('data',chunk=>{
+    observeRead?.('receive',chunk.length);
     if(!sent || invalid || chunk.length>frame.length-length) return fail();
     chunk.copy(frame,length);length+=chunk.length;
     if(length!==29 && !(length===27 && frame[25]===13 && frame[26]===10)) return;
@@ -135,8 +138,9 @@ export function createAPCompletion({list=allIPv4,direct=readDirectRoute,
       function endpoints(){
         recheck();if(socket.destroyed || socket.localAddress!==ctx.localIp || socket.remoteAddress!==ip) throw Error();
       }
-      async function open(observe){
-        recheck();socket=makeSocket();const reader=observe(socket);
+      let log;
+      async function open(observe,step){
+        recheck();socket=makeSocket();log=tcpTraffic(socket,step,ip,TITTLE_TCP_PORT);const reader=observe(socket,log);
         await peerWait(new Promise((resolve,reject)=>{
           socket.once('connect',resolve);socket.once('error',reject);socket.once('close',reject);
           socket.connect({host:ip,port:TITTLE_TCP_PORT,localAddress:ctx.localIp,family:4});
@@ -144,24 +148,27 @@ export function createAPCompletion({list=allIPv4,direct=readDirectRoute,
         endpoints();return reader;
       }
       if(!await direct(ctx)) return failure();
-      const statusReader=await open(observeStatus);
-      if(!await direct(ctx)) return failure();
-      endpoints();statusReader.arm();socket.write(createDeviceStatusPacket());
+      const statusReader=await open(observeStatus,'setup verification');
+      do {
+        await waitForStatus(ip,deadline,scope.signal);
+        if(!await direct(ctx)) return failure();
+      } while(statusDelayMs(ip));
+      endpoints();statusReader.arm();const packet=createDeviceStatusPacket();log('send',packet.length);socket.write(packet);
       const status=await peerWait(statusReader.result); if(!status) return failure();
       socket.destroy();recheck();const found=await neighbor(ctx);recheck();
       if(!usableMac(found)) return failure();
       const identified={...ctx,mac:found.toLowerCase()};
       if(!finish) {
         if(!await direct(identified)) return failure();
-        recheck();return {ip,mac:found.toLowerCase(),name:status.name};
+        recheck();return {ip,mac:found.toLowerCase(),name:status.name,firmware:status.firmwareVersionLabel};
       }
       if(found.toLowerCase()!==mac.toLowerCase()) return failure();
-      const finReader=await open(observeFinAck);
+      const finReader=await open(observeFinAck,'setup finish');
       endpoints();const finalMac=await neighbor(ctx);endpoints();
       if(!usableMac(finalMac) || finalMac.toLowerCase()!==mac.toLowerCase()) return failure();
       if(!await direct(identified)) return failure();
       endpoints();finReader.arm();attempted=true;
-      socket.write(Buffer.from([0x70,9,13,10]));
+      log('send',4);socket.write(Buffer.from([0x70,9,13,10]));
       const confirmed=await finReader.result; live();return confirmed?'confirmed':'unconfirmed';
     }
     try {return await Promise.race([work(),stopped]);} catch {return failure();}

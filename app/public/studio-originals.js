@@ -1,7 +1,9 @@
+import {alphabetic} from './studio-preview.js';
+
 // Originals are curated works, not Factory catalog IDs or editable Studio records.
 function checkedRows({animations}) {
   const text = value => typeof value === 'string' && value.trim();
-  if (!Array.isArray(animations) || animations.length !== 7 || animations.some(row =>
+  if (!Array.isArray(animations) || animations.length !== 8 || animations.some(row =>
     !row || !text(row.slug) || /[^a-zA-Z0-9_-]/.test(row.slug) || !text(row.title) || !text(row.description) ||
     typeof row.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(row.sha256) || !Number.isSafeInteger(row.bytes) || row.bytes <= 0) ||
     new Set(animations.map(row => row.slug)).size !== animations.length) throw Error('Invalid Originals manifest');
@@ -32,7 +34,8 @@ export function mountOriginals(root, {picker,count,headerStatus}) {
       if (!res.ok) throw Error('New animations unavailable');
       const rows=checkedRows(await res.json());
       if (task.signal.aborted) return;
-      grid.replaceChildren(...rows.map(cardFor)); count.textContent=String(rows.length); loaded=true;
+      const ordered = [...rows].sort((a,b) => alphabetic.compare(a.title,b.title));
+      grid.replaceChildren(...ordered.map(cardFor)); count.textContent=String(rows.length); loaded=true;
     } catch {
       if (!task.signal.aborted) { count.textContent='—'; headerStatus('error', 'New animations unavailable. Check the collection and try again.'); retry.hidden=false; }
     } finally { if (loading===task) loading=null; }

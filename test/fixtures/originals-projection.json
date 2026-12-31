@@ -14,18 +14,18 @@
     "phasePixels": "6560494954f0168bdba8233b65a7dd03a8ead5dd8d455b9430a73b2d7ffbfb5c"
   },
   "spiral-comet": {
-    "source": "Spiral-Comet-9001-v5.zip:captured.rgb",
-    "rgbSha256": "f7e078308595cdc4aae3eab6ebe213d8880d321d0a099fd3138337e5d7cddab5",
-    "nativeSha256": "853a5c95da49feb9027047dcd365e997cfe8d7249fa74da112cc6913ed1929b8",
-    "phases": 23,
-    "posterPhase": 12,
-    "tickMs": 101,
-    "frames": 23,
-    "totalMs": 2323,
+    "source": "Spiral Comet v7: first 10 component launches; variable holds at 101 ms per 1152 updates, rounded cumulatively",
+    "rgbSha256": "e1d5fc08e9d0cd5982c6b1627c12d13e808635b6014dcbf1ca74ee811c0defa8",
+    "nativeSha256": "378b11ed5cd51edb8076f2389bc0a365aa5f115fc429099bb0978e19058fd9d0",
+    "phases": 43314,
+    "posterPhase": 31850,
+    "tickMs": 1,
+    "frames": 619,
+    "totalMs": 43314,
     "loop": 0,
-    "holdsSha256": "ecf8f8a75726b5fe8c37e5ff5eb0bf62f2b92017db5a93cf6cbcd66f50b03d6b",
-    "posterPixels": "8616e96c143ab83cd41a11dfe1533fc51eb747307daf9a2df3877bde233ce098",
-    "phasePixels": "52d47c1e389907524946a71f3060ea241501bc5af5484864d4f4d30f883c6f95"
+    "holdsSha256": "8f9c9601d4266568761e234788e0113a1003bdccbf7c52033d8573303c6408b3",
+    "posterPixels": "eb2e70bb6a23d968825e71efc3a32b8cda1af492ffd4647694e7f38362ee5ec5",
+    "phasePixels": "c8aebdc3d94258ebcce571cb9fb2abe3a04dad9e7cbb5e9f0ca31293126a2485"
   },
   "prism-tide": {
     "source": "Prism-Tide-9002-v1.zip:captured.rgb",
@@ -96,5 +96,19 @@
     "holdsSha256": "a521b0ed78abb22f7c15b0a14af6d5419da2fab7f333150b908f22001c326374",
     "posterPixels": "0707c560e9bf1da958866c5d0187dfd2696febbc09f9153a22d300b987a664b6",
     "phasePixels": "ac4c4aafd37aae7bb539922c5100b895f8b4fa3579bae579fde8358ea75ff021"
+  },
+  "droplight": {
+    "source": "Droplight v2: component RGB pages; variable holds on a 5 ms timebase",
+    "rgbSha256": "29d4e9d4e70f96a81660d463d729773a99e29ecfe374a28d256cf5b8cc2472ae",
+    "nativeSha256": "b8ea7ca86a62f674f344a3de400a80e2e617f866a318fae6c6e8e9e1effd734c",
+    "phases": 42824,
+    "posterPhase": 2407,
+    "tickMs": 5,
+    "frames": 832,
+    "totalMs": 214120,
+    "loop": 0,
+    "holdsSha256": "7082a1872661213c89dc4ec7aa64fca80110c4214910cb86b2221a5f9c92c43d",
+    "posterPixels": "3d3f9c0599bb1f7d9f118280e2069c35b1671e947735db052f73d2587c959887",
+    "phasePixels": "94bfda733c4a3fb929e418d89caa420f02413bddd9d79cbe8268a8501813b0e9"
   }
 }

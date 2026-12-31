@@ -27,7 +27,7 @@ function fixture({onWrite, neighbor=async()=>mac, list=()=>[nic], direct=async()
 test('manual Check cube only performs fresh bound status and scoped identity',async()=>{
   assert.equal(typeof api.verifyAPOnLan,'function');
   const f=fixture();
-  assert.deepEqual(await f.verifyAPOnLan({ip}),{ip,mac,name:'Cube'});
+  assert.deepEqual(await f.verifyAPOnLan({ip}),{ip,mac,name:'Cube',firmware:'2.5'});
   assert.deepEqual(f.writes,[query]);assert.deepEqual(f.connects,[{host:ip,port:9999,localAddress:nic.address,family:4}]);
   assert.equal(f.identities.length,1);const ctx=f.identities[0];
   assert.deepEqual([ctx.ip,ctx.localIp,ctx.interface],[ip,nic.address,nic.interface]);assert.ok(ctx.signal.aborted);

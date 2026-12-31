@@ -1,5 +1,6 @@
 * text=auto
 *.bin -text
+/app/resources/weather/cities.idx -text
 /app/resources/mode-pack/manifest.json -text
 /app/resources/mode-pack/records/*/binaryByte.stored binary
 *.webp -text

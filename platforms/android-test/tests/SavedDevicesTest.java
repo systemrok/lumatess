@@ -37,13 +37,12 @@ public final class SavedDevicesTest {
         SavedDevices.Request replacement = s.beginCheck(B);
         check(s.verified(replacement,reply()) && !s.verified(replacement,reply()), "only fresh manual check may select once");
         check(s.names().size()==2 && B.equals(s.preferred()), "successful replacement keeps old saved address");
-        check(!s.rename("192.168.9.9","Unknown"), "rename cannot create entries");
-        for (String invalid : new String[]{"", "  ", "One\nTwo", "Spoof\u202ename", new String(new char[65]).replace('\0','x')})
-            check(!s.rename(B,invalid), "invalid display name rejected");
-        check(s.rename(B,"  Studio device  ") && "Studio device".equals(s.names().get(B)), "rename locally");
+        Map<String,String> legacy = s.snapshot();
+        legacy.put(B,"Old alias");
+        s = new SavedDevices(legacy);
         s.verified(s.beginCheck(B),reply());
         s = new SavedDevices(s.snapshot());
-        check("Studio device".equals(s.names().get(B)) && B.equals(s.preferred()), "rename survives recheck and restart");
+        check("A".equals(s.names().get(B)) && B.equals(s.preferred()), "physical name replaces a stale label on recheck");
         SavedDevices.Request forgotten = s.beginCheck(A);
         check(s.forget(A) && !s.verified(forgotten,reply()) && B.equals(s.preferred()), "forget cannot resurrect or unset another preference");
         check(s.forget(B) && new SavedDevices(s.snapshot()).preferred()==null && s.names().isEmpty(), "forgetting preferred clears selection");
@@ -51,6 +50,6 @@ public final class SavedDevicesTest {
         corrupt.put("preferred",A); corrupt.put(A,"bad\nname"); corrupt.put(B,3); corrupt.put("8.8.8.8","Public");
         s = new SavedDevices(corrupt);
         check(s.preferred()==null && s.names().isEmpty(), "malformed private storage is not restored");
-        System.out.println("PASS: verified-only selection, cancellation, restart, rename, forget, and corrupt storage");
+        System.out.println("PASS: verified-only selection, cancellation, restart, name refresh, forget, and corrupt storage");
     }
 }

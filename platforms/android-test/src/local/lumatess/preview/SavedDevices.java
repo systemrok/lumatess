@@ -39,11 +39,7 @@ final class SavedDevices {
         return value.codePoints().noneMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
                 || Character.getType(c) == Character.SURROGATE || c == 0x2028 || c == 0x2029);
     }
-    boolean rename(String ip, String name) {
-        if (!entries.containsKey(ip) || !validName(name)) return false;
-        entries.put(ip,name.trim());
-        return true;
-    }
+
     boolean forget(String ip) {
         if (!entries.containsKey(ip)) return false;
         cancel();
@@ -74,7 +70,7 @@ final class SavedDevices {
     boolean verified(Request request, TittleStatus.Reply reply) {
         if (request == null || request.target == null || reply == null || !finish(request)) return false;
         preferred = request.target.getHostAddress();
-        entries.putIfAbsent(preferred,reply.name);
+        entries.put(preferred,reply.name);
         return true;
     }
 }

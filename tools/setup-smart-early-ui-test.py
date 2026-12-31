@@ -42,9 +42,9 @@ class EarlyAdapters(fixture['Wizard']):
         self.button('Continue').click()
         with self.p.expect_request('**/smart-prepare', timeout=1500):
             self.button('Continue').click()
-        self.button('Back').click()
+        self.button('Cancel').click()
         pending[0].fulfill(json={'ready':True})
-        expect(self.p.get_by_role('dialog')).to_contain_text('5 seconds')
+        expect(self.p.get_by_role('dialog')).to_have_count(0)
         expect(self.p.get_by_label('Wi-Fi password')).to_have_count(0)
 
     def test_failed_prefetch_retries_once_and_check_can_be_skipped_explicitly(self):
@@ -67,18 +67,16 @@ class EarlyAdapters(fixture['Wizard']):
         pending = []
         self.responses['setup/smart-networks'] = pending.append
         self.open()
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         self.assertEqual([c[0] for c in self.calls], ['setup/capabilities'])
         with self.p.expect_request('**/smart-networks', timeout=1500):
             self.button(SMART).click()
         self.button('Continue').click()
         expect(self.button('Continue')).to_be_disabled()
-        self.button('Back').click()
-        self.button('Continue').click()
         self.assertEqual(len(pending), 1)
         self.button('Cancel').click()
         self.responses['setup/smart-networks'] = {'networks': [self.association('2')]}
-        self.button('Set up a Tittle').click()
+        self.button('Set up a new Tittle').click()
         self.button(SMART).click()
         self.button('Continue').click()
         expect(self.p.get_by_role('combobox')).to_have_value('sender/2')

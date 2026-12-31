@@ -7,8 +7,10 @@ PANEL = (Path(__file__).resolve().parents[1] / 'src/local/lumatess/preview/Devic
 
 class DevicePanelContract(unittest.TestCase):
     def test_native_sections_and_local_storage(self):
-        for title in ('Connect to a device', 'Discover on the LAN', 'Saved devices', 'Device address', 'Probe and select', 'Use device', 'Rename', 'Remove'):
+        for title in ('Connect to a device', 'Discover on the LAN', 'Saved devices', 'Device address', 'Probe and select', 'Use device', 'Remove'):
             self.assertIn('"' + title + '"', PANEL)
+        self.assertNotIn('"Rename"', PANEL)  # The legacy panel cannot issue a physical rename.
+        self.assertNotIn('devices.rename(', PANEL)
         self.assertIn('getSharedPreferences(', PANEL)
         for title in ('Connect to a device', 'Discover on the LAN', 'Saved devices'):
             self.assertIn('card(body,"' + title + '")', PANEL)

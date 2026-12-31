@@ -9,6 +9,10 @@ final class ControlTarget {
     // light command on the SAME verified TCP stream (not two connections to one IP).
     static byte[] light(CachedModes.Session session,byte[] packet,CachedModes.Guard current,StatusCheck check)throws IOException {
         long end=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(3500);
+        return light(session,packet,current,check,end);
+    }
+    static byte[] light(CachedModes.Session session,byte[] packet,CachedModes.Guard current,
+                        StatusCheck check,long end)throws IOException {
         check.accept(TittleStatus.parse(session.exchange(TittlePackets.status(),end,current)));
         current.check();
         String unconfirmed="Light acknowledgement not verified; the display may have changed. No retry sent.";

@@ -10,12 +10,46 @@ PRIVATE_DIRS = set('mode-pack data owner-data signing secrets .ssh .android .gra
 PRIVATE_NAMES = set('binarybyte.stored saved-tittles.json studio-settings.json .netrc _netrc .npmrc local.properties key.properties id_rsa id_ed25519'.split())
 PRIVATE_SUFFIXES = set('.stored .apk .aab .exe .msi .appx .msix .dmg .pkg .zip .7z .rar .tar .tgz .gz .jar .dll .so .dylib .node .class .dex .pfx .p12 .pem .key .jks .keystore .mobileprovision .log'.split())
 PUBLIC_BIN = re.compile(r'app/resources/(?:factory-pack/originals/[0-9]+|originals/[a-z0-9-]+/animation|studio-build/(?:renderer|program)-2\.10)\.bin')
+PRIVATE_DIRS.update('ios ios-experimental xcuserdata xcshareddata deriveddata _codesignature'.split())
+PRIVATE_NAMES.update('project.yml project.yaml uploads.json origin.json'.split())
+PUBLIC_NATIVE = {'platforms/desktop/mac-wifi.m'} | {
+    'platforms/desktop/vendor/node-api-v22.14.0/' + name
+    for name in ('node_api.h', 'node_api_types.h', 'js_native_api.h', 'js_native_api_types.h')
+}
+APPLE_SUFFIXES = tuple('''
+    .app .appex .ipa .xcodeproj .xcworkspace .pbxproj .xcscheme .xcworkspacedata
+    .xcassets .xcarchive .xcresult .xcuserstate .xcconfig .xcframework .framework .dsym
+    .swift .swiftmodule .swiftinterface .mm .pch .storyboard .xib .plist .entitlements .xcprivacy
+    .provisionprofile .mobileprovision .mobileconfig .p8 .p7b .p7c .cer .crt .der .csr
+    .certsigningrequest .keychain .keychain-db
+'''.split())
+
+# Scan indexed bytes even for renamed files. Match setting names in project,
+# configuration, JSON and XML formats, but never print their assigned values.
+APPLE_MARKERS = (
+    r'(DEVELOPMENT_TEAM|DevelopmentTeam|TeamID|CODE_SIGN(ING)?_[A-Z_]+|'
+    r'PROVISIONING_PROFILE(_SPECIFIER)?|ProvisioningStyle|ProvisioningProfiles?|'
+    r'SigningCertificate|SigningIdentity|SigningStyle|CodeSignIdentity|'
+    r'PRODUCT_BUNDLE_IDENTIFIER|IPHONEOS_DEPLOYMENT_TARGET)["[:space:]]*([=:<]|\[)|'
+    r'<key>(TeamIdentifier|DeveloperCertificates|ApplicationIdentifierPrefix|'
+    r'ProvisionedDevices|ProvisionsAllDevices|application-identifier|keychain-access-groups)|'
+    r'com[.]apple[.]developer[.][a-z]|systemrok/lumatess[-_]|'
+    r'(Apple (Distribution|Development)|iPhone (Distribution|Developer))[[:space:]]*:|'
+    r'-----BEGIN (CERTIFICATE|CERTIFICATE REQUEST|PKCS7|CMS)-----|'
+    r'isa[[:space:]]*=[[:space:]]*PBXNativeTarget|'
+    r'import[[:space:]]+<?(UIKit|SwiftUI)|platform:[[:space:]]*iOS|'
+    r'webkit[.]messageHandlers|[.]ios[.]experimental|iOS[[:space:]]+Experimental'
+)
 
 
 def private_path(path):
-    parts = path.casefold().split('/')
+    parts = path.casefold().replace('\\', '/').split('/')
     name = parts[-1]
-    if set(parts) & PRIVATE_DIRS or any(p.endswith('.app') for p in parts):
+    if set(parts) & PRIVATE_DIRS or any(p.endswith(APPLE_SUFFIXES) for p in parts):
+        return True
+    if name.endswith(('.m', '.h')) and path not in PUBLIC_NATIVE:
+        return True
+    if re.match(r'^\.?signing([-_]?settings)?[._-]', name):
         return True
     if name in PRIVATE_NAMES or name == '.env' or name.startswith('.env.'):
         return True
@@ -26,7 +60,7 @@ def private_path(path):
 
 PACK = 'app/resources/mode-pack/'
 MANIFEST = PACK + 'manifest.json'
-MANIFEST_SHA256 = '376817eecb9720cc01f5e23e06844952da93a71e06a67d98cc22756a219ee6d9'
+MANIFEST_SHA256 = 'a829937272b253d70cbc37f9226e6e67329d5e86f7aaafdcdd0078399894de63'
 
 
 def invalid_pack_paths(blobs):
@@ -47,7 +81,7 @@ def invalid_pack_paths(blobs):
 
 PREVIEW_DIR = 'app/public/preset-previews/'
 PREVIEW_MANIFEST = 'tools/preset-previews.json'
-PREVIEW_PIN = '6ae7bc10f790a26c4b815a3a1f7f2f06daa4d4fd0227839757e0c082783e20a8'
+PREVIEW_PIN = 'ed0dc3d5f92a76e1f8822e0f71cdfebf58ff611742ad9cb4574c45719e2c2565'
 
 
 def invalid_preview_paths(blobs):
@@ -62,6 +96,35 @@ def invalid_preview_paths(blobs):
     actual = set(blobs) - {PREVIEW_MANIFEST}
     return (actual ^ expected.keys()) | {p for p in actual & expected.keys()
                                          if sha256(read(p)).hexdigest() != expected[p]}
+
+
+def private_integrations(entries):
+    # Scan the exact staged objects, including filenames and wide text, not
+    # working copies. A single Git process handles the entire inventory.
+    from runpy import run_path
+    from pathlib import Path
+    reject = run_path(str(Path(__file__).with_name('distribution_policy.py')))['private_marker']
+    blocked = set()
+    with subprocess.Popen(['git', 'cat-file', '--batch'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as batch:
+        for entry in entries:
+            header, name = entry.split(b'\t', 1)
+            mode, oid, stage = header.split()
+            if stage != b'0' or mode not in (b'100644', b'100755'):
+                blocked.add(name.decode())
+                continue
+            batch.stdin.write(oid + b'\n')
+            batch.stdin.flush()
+            ident, kind, length = batch.stdout.readline().split()
+            data = batch.stdout.read(int(length))
+            if ident != oid or kind != b'blob' or len(data) != int(length) or batch.stdout.read(1) != b'\n':
+                sys.exit('Cannot verify indexed object.')
+            if reject(name) or reject(data):
+                blocked.add(name.decode())
+        batch.stdin.close()
+        if batch.wait():
+            sys.exit('Cannot read Git index objects.')
+    return blocked
 
 
 def main():
@@ -85,15 +148,16 @@ def main():
             else: preview_blobs[path] = oid.decode('ascii')
         elif mode not in (b'100644', b'100755') or stage != b'0' or private_path(path):
             blocked.add(path)
+    blocked.update(private_integrations(entries))
     blocked.update(invalid_pack_paths(pack_blobs))
     blocked.update(invalid_preview_paths(preview_blobs))
 
-    # Also catch common private-key headers under otherwise ordinary filenames.
     # List names only: never print matching lines or read local unstaged secrets.
-    keys = subprocess.run(['git', 'grep', '--cached', '--no-textconv', '-a', '-l', '-z', '-E',
-                           '-e', '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----', '--'], capture_output=True)
+    keys = subprocess.run(['git', 'grep', '--cached', '--no-textconv', '-a', '-l', '-z', '-i', '-E',
+                           '-e', '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----',
+                           '-e', APPLE_MARKERS, '--'], capture_output=True)
     if keys.returncode not in (0, 1) or keys.stderr:
-        sys.exit('Could not scan indexed blobs for private-key markers.')
+        sys.exit('Could not scan indexed blobs for private markers.')
     blocked.update(p.decode('utf-8') for p in keys.stdout.split(b'\0') if p)
     if blocked:
         for path in sorted(blocked):

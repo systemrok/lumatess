@@ -32,6 +32,19 @@ class PublicTree(unittest.TestCase):
         return subprocess.run([sys.executable, str(GUARD)], cwd=self.root,
                               env=self.env, capture_output=True, text=True)
 
+    def test_internal_service_addresses_are_not_public(self):
+        # The check must read the index even after local redaction.
+        for k, enc in enumerate(('ascii', 'utf-16le', 'utf-16be')):
+            name = f'web/asset{k}.dat'
+            self.put(name, ('https://admin.tail' + '123456.ts.net/internal').encode(enc))
+            self.put(name, b'public', stage=False)
+            result = self.check()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(name, result.stderr)
+            self.assertNotIn('admin.', result.stderr)
+            self.put(name, b'public')
+            self.assertEqual(self.check().returncode, 0)
+
     def test_public_resources_and_untracked_private_inputs(self):
         for name in ['app/resources/factory-pack/originals/120.bin',
                      'app/resources/originals/prism-tide/animation.bin',
@@ -56,6 +69,45 @@ class PublicTree(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         for name in denied:
             self.assertIn(name, result.stderr)
+
+    def test_ios_files_are_private_even_when_relocated(self):
+        self.put('platforms/desktop/mac-wifi.m')
+        self.put('platforms/desktop/vendor/node-api-v22.14.0/node_api.h')
+        self.assertEqual(self.check().returncode, 0)
+        denied = ['platforms/ios/README.txt', 'platforms/ios-experimental/Web/page.js',
+                  'backup/IOS/notes.txt', 'other/ios-experimental/notes.txt',
+                  'a.xcodeproj/notes.txt', 'a.xcworkspace/anything', 'App.xcassets/x.json',
+                  'App.xcarchive/info', 'xcuserdata/state', 'project.pbxproj', 'app.xcscheme',
+                  'project.yml', 'Info.plist', 'App.entitlements', 'App.SWIFT', 'mac-wifi.m',
+                  'App.mm', 'App.h', 'View.storyboard', 'Uploads.json', 'Origin.json', 'release.IPA',
+                  'signing.json', 'Signing.local.env', 'SigningSettings.yaml', 'Team.p7b',
+                  'copy.mobileprovision', 'copy.provisionprofile', 'team.xcconfig',
+                  'cert.cer', 'cert.csr', 'auth.p8', 'login.keychain-db']
+        for name in denied:
+            self.put(name, stage=False)
+        self.git('add', '--force', '.')
+        result = self.check()
+        self.assertNotEqual(result.returncode, 0)
+        for name in denied:
+            self.assertIn(name, result.stderr)
+
+    def test_renamed_apple_inputs_checked_in_index_without_echoing_contents(self):
+        markers = [b'DEVELOPMENT_' + b'TEAM = SAMPLE;', b'CODE_SIGN_' + b'IDENTITY: SAMPLE',
+                   b'PROVISIONING_' + b'PROFILE_SPECIFIER[sdk=iphoneos*] = SAMPLE',
+                   b'"team' + b'ID": "SAMPLE"', b'<key>Developer' + b'Certificates</key>',
+                   b'\x00<key>Provisioned' + b'Devices</key>', b'Apple Distribu' + b'tion: SAMPLE',
+                   b'import ' + b'UIKit', b'#import <UI' + b'Kit/UIKit.h>',
+                   b'isa = PBX' + b'NativeTarget;', b'platform: ' + b'iOS',
+                   b'com.apple.developer.' + b'team-identifier', b'"signing' + b'Certificate": "SAMPLE"',
+                   b'<key>keychain-' + b'access-groups</key>', b'-----BEGIN ' + b'PKCS7-----']
+        for i, marker in enumerate(markers):
+            self.put(f'docs/{i}.txt', marker)
+            self.put(f'docs/{i}.txt', b'clean now', stage=False)
+        result = self.check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('SAMPLE', result.stderr)
+        for i in range(len(markers)):
+            self.assertIn(f'docs/{i}.txt', result.stderr)
 
     def test_key_marker_in_index_even_after_worktree_redaction(self):
         marker = b'-----BEGIN ' + b'OPENSSH PRIVATE KEY-----'

@@ -1,6 +1,8 @@
 # Weather: requested unit, response, and renderer evidence
 
-The Weather request is 17 bytes. Only the exact `00 00 b0 00 0d 0a` reply confirms the command; it contains no temperature, unit or framebuffer readback.
+The Weather request is 17 bytes. After a fresh matching status on the same connection, the standard reply is exactly `00 00 b0 00 0d 0a`. For firmware **2.5 only**, `00 00 0d 0a` is also accepted in reply to that Weather write. Neither reply reports the displayed temperature, unit or framebuffer. An unrecognized reply is not a reason to resend.
+
+- **Firmware 2.5 field evidence (Windows build 50).** Six single Weather requests to the verified target each received four bytes in 23–53 ms; the app returned HTTP 502 roughly 2.5 seconds later. A separate diagnostic identified the bytes as `00 00 0d 0a`. The owner saw the Tittle switch to Weather. The timing log alone does not identify the bytes, and the observation is not a measurement of the rendered values or evidence for other firmware or commands.
 
 - **Temperature and unit.** Byte 7 carries the offset Celsius temperature. Byte 10 selects Celsius (0) or Fahrenheit (1). Do not convert the wire temperature to Fahrenheit. Saving a preference does not send Weather.
 - **Stock firmware 2.10.** The LAN dispatcher selects Weather mode 11 and treats unit byte 1 as Fahrenheit. The reply builder can return without emitting an ACK when busy; missing or malformed replies remain unconfirmed.

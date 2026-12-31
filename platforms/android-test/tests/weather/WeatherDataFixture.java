@@ -16,7 +16,32 @@ public final class WeatherDataFixture {
         try (GZIPOutputStream zip = new GZIPOutputStream(bytes)) { zip.write(json.getBytes(StandardCharsets.UTF_8)); }
         return bytes.toByteArray();
     }
-    static void asset(String key) { check("studio/weather/cities.gz".equals(key), "wrong APK asset: " + key); }
+    static void block(DataOutputStream out,byte[] plain) throws IOException {
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        try(java.util.zip.DeflaterOutputStream zipped=new java.util.zip.DeflaterOutputStream(bytes)){zipped.write(plain);}
+        out.writeInt(bytes.size());bytes.writeTo(out);
+    }
+    static byte[] fixture(String json) throws Exception {
+        JSONArray rows=new JSONArray(json);check(rows.length()<=256,"one test page");
+        ByteArrayOutputStream index=new ByteArrayOutputStream(),bytes=new ByteArrayOutputStream();
+        for(int i=0;i<rows.length();i++){
+            JSONArray row=rows.getJSONArray(i);
+            byte[] key=(row.getString(1)+"\0"+row.getString(2)+" "+row.getString(3)+" "+row.getLong(0))
+                .toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8);
+            index.write(key.length);index.write(key);
+        }
+        try(DataOutputStream out=new DataOutputStream(bytes)){
+            out.writeInt(0x4c434931);out.writeInt(rows.length());block(out,index.toByteArray());
+            block(out,json.getBytes(StandardCharsets.UTF_8));
+        }
+        return bytes.toByteArray();
+    }
+    static String pin(byte[] bytes) throws Exception {
+        StringBuilder result=new StringBuilder();
+        for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(bytes))result.append(String.format("%02x",b&255));
+        return result.toString();
+    }
+    static void asset(String key) { check("studio/weather/cities.idx".equals(key), "wrong APK asset: " + key); }
     static void directory(String path) throws Exception {
         WeatherData data = new WeatherData(key -> { asset(key); return new FileInputStream(path); });
         JSONObject first = data.cities("", 0), last = data.cities("", 209560);
@@ -38,8 +63,8 @@ public final class WeatherDataFixture {
             String name = i<45 ? "West Straße" : i<48 ? "Straße East" : "Straße";
             original.put(new JSONArray().put(i+1).put(name).put("").put("DE").put(0).put(0).put("Fixture").put(true));
         }
-        byte[] bytes = gzip(original.toString());
-        WeatherData data = new WeatherData(key -> { asset(key); return new ByteArrayInputStream(bytes); });
+        byte[] bytes = fixture(original.toString());
+        WeatherData data = new WeatherData(key -> { asset(key); return new ByteArrayInputStream(bytes); },pin(bytes));
         JSONObject page = data.cities(" STRASSE ", 40);
         check(page.getInt("total") == 93, "all ranked rows counted");
         JSONArray rows = page.getJSONArray("rows");
@@ -55,6 +80,9 @@ public final class WeatherDataFixture {
     static final long ID = 4294967295L;
     static byte[] body; static int status, calls; static long advertised = -1; static boolean timeout, slowHeaders;
     static Fake last;
+    static IOException headerFailure, bodyFailure;
+    static final javax.net.ssl.SSLSocketFactory DEFAULT_TLS=HttpsURLConnection.getDefaultSSLSocketFactory();
+    static final javax.net.ssl.HostnameVerifier DEFAULT_NAMES=HttpsURLConnection.getDefaultHostnameVerifier();
     static final class Fake extends HttpsURLConnection {
         boolean disconnected, read;
         Fake(URL url) { super(url); calls++; last=this; }
@@ -64,14 +92,21 @@ public final class WeatherDataFixture {
         public int getResponseCode() throws IOException {
             check(url.toString().equals("https://app.tittlelight.com/api/v1/current_weather_short?id=4294967295"), "vendor endpoint");
             check("GET".equals(getRequestMethod()) && !getInstanceFollowRedirects() && !getUseCaches(), "GET/no redirects/no response cache");
-            check("application/json".equals(getRequestProperty("Accept")), "Accept");
+            check("application/json".equals(getRequestProperty("Accept")) && getRequestProperties().size()==1, "only Accept, no credentials");
+            check(HttpsURLConnection.getDefaultSSLSocketFactory()==DEFAULT_TLS, "unchanged global TLS");
+            check(getHostnameVerifier()==DEFAULT_NAMES && HttpsURLConnection.getDefaultHostnameVerifier()==DEFAULT_NAMES, "keep hostname verification");
             check(getConnectTimeout()>0 && getConnectTimeout()<=8000 && getReadTimeout()>0 && getReadTimeout()<=8000, "timeouts");
+            if (headerFailure!=null) throw headerFailure;
             if (timeout) throw new SocketTimeoutException();
             if (slowHeaders) try { Thread.sleep(10000); } catch (InterruptedException interrupted) { throw new InterruptedIOException(); }
             return status;
         }
         public long getContentLengthLong() { return advertised; }
-        public InputStream getInputStream() { read=true; return new ByteArrayInputStream(body); }
+        public InputStream getInputStream() throws IOException {
+            read=true;
+            if (bodyFailure!=null) throw bodyFailure;
+            return new ByteArrayInputStream(body);
+        }
         public String getCipherSuite() { throw new AssertionError(); }
         public Certificate[] getLocalCertificates() { throw new AssertionError(); }
         public Certificate[] getServerCertificates() { throw new AssertionError(); }
@@ -85,13 +120,13 @@ public final class WeatherDataFixture {
     }
     static void directoryFailures() throws Exception {
         final int[] opens={0};
-        byte[] ok=gzip("[[1,\"Town\",\"\",\"DE\",0,0]]");
+        byte[] ok=fixture("[[1,\"Town\",\"\",\"DE\",0,0]]");
         WeatherData data=new WeatherData(k -> {
             asset(k); if (++opens[0]==1) return new ByteArrayInputStream(ok) {
                 public void close() throws IOException { throw new IOException("asset failed"); }
             };
             return new ByteArrayInputStream(ok);
-        });
+        },pin(ok));
         for (String bad : new String[]{null,"q\0x","q\u007f","q\uFFFD",new String(new char[121]).replace('\0','x')})
             fails(400,"invalid_request",()->data.cities(bad,0));
         fails(400,"invalid_request",()->data.cities("",-1)); check(opens[0]==0,"invalid query read directory");
@@ -100,43 +135,83 @@ public final class WeatherDataFixture {
         data.cities("",0); check(opens[0]==2,"directory loaded once on success");
         for (String bad : new String[]{"[[\"1\",\"Town\",\"\",\"DE\",0,0]]","[[1,\"Town\",\"\",\"DE\",\"0\",0]]","[[]]", "[]{}"}) {
             byte[] b=gzip(bad); WeatherData malformed=new WeatherData(k -> new ByteArrayInputStream(b));
-            fails(503,"catalog_unavailable",()->malformed.current(1));
+            fails(503,"catalog_unavailable",()->lookup(malformed,1)); logged(1,"",0,"catalog");
         }
+        WeatherData wrongPin=new WeatherData(k->new ByteArrayInputStream(ok));
+        fails(503,"catalog_unavailable",()->lookup(wrongPin,1));
         check(calls==0,"catalog failure triggered network access");
     }
     static void raw(String text) { body=text.getBytes(StandardCharsets.UTF_8); }
+    static JSONObject log;
+    static JSONObject lookup(WeatherData data,long id) throws Exception {
+        log=new JSONObject();
+        return data.current(id,log);
+    }
+    static void logged(long id,String city,int status,String reason) throws Exception {
+        check(log.length()==5 && id==log.getLong("id") && city.equals(log.getString("city")) &&
+            status==log.getInt("status") && reason.equals(log.getString("reason")) &&
+            log.getLong("ms")>=0 && log.getLong("ms")<=3600000,"expected "+reason+" for "+id+", got "+log);
+    }
+    static void transportFailure(WeatherData data, IOException error, String reason) throws Exception {
+        headerFailure=error;
+        try {
+            fails(502,"weather_unavailable",()->lookup(data,ID));
+            logged(ID,"Local label",0,reason);
+            check(last.disconnected && !last.read,"failure before body");
+        } finally { headerFailure=null; }
+    }
     static void current() throws Exception {
-        byte[] bytes=gzip("[[4294967295,\"Local label\",\"\",\"CA\",0,0]]");
-        WeatherData data=new WeatherData(k -> {asset(k); return new ByteArrayInputStream(bytes);});
-        fails(400,"invalid_request",()->data.current(0)); fails(400,"invalid_request",()->data.current(ID+1));
-        fails(404,"unknown_city",()->data.current(1)); check(calls==0,"unknown city contacted vendor");
-        raw(OBS); status=200; JSONObject o=data.current(ID);
+        byte[] bytes=fixture("[[4294967295,\"Local label\",\"\",\"CA\",0,0]]");
+        WeatherData data=new WeatherData(k -> {asset(k); return new ByteArrayInputStream(bytes);},pin(bytes));
+        fails(400,"invalid_request",()->lookup(data,0)); fails(400,"invalid_request",()->lookup(data,ID+1));
+        fails(404,"unknown_city",()->lookup(data,1)); check(calls==0,"unknown city contacted vendor"); logged(1,"",0,"unknown-city");
+        raw(OBS); status=200; JSONObject o=lookup(data,ID); logged(ID,"Local label",200,"ok");
         check(o.length()==7 && o.getLong("city_id")==ID && !o.has("private") && o.getLong("updated_at")==8640000000000L
               && o.getLong("weather_icon")==65535 && o.getLong("temp")==255 && o.getLong("humidity")==100
               && "Fixture town".equals(o.getString("city_name")) && "été".equals(o.getString("weather_description")), "validated observation");
         check(last.disconnected && last.read,"connection cleanup");
+        check(last.getSSLSocketFactory()!=DEFAULT_TLS, "Weather needs a connection-local TLS exception");
+        CookieHandler.setDefault(new CookieManager());
+        try { fails(502,"weather_unavailable",()->lookup(data,ID)); check(calls==1,"ambient cookie handler must block lookup"); }
+        finally { CookieHandler.setDefault(null); }
         raw(OBS.replace("255,","0,").replace("100,","0,").replace("8640000000000,","1,").replace("65535,","0,"));
-        check(data.current(ID).getInt("temp")==0 && calls==2,"fresh zero-bound observation");
+        check(lookup(data,ID).getInt("temp")==0 && calls==2,"fresh zero-bound observation");
+        transportFailure(data,new UnknownHostException("private"),"dns");
+        transportFailure(data,new ConnectException("private"),"refused");
+        transportFailure(data,new NoRouteToHostException("private"),"offline");
+        transportFailure(data,new javax.net.ssl.SSLHandshakeException("private"),"tls");
+        transportFailure(data,new SocketException("private"),"connection");
+        transportFailure(data,new InterruptedIOException("private"),"cancelled");
+        transportFailure(data,new IOException("private"),"network");
+        bodyFailure=new SocketTimeoutException("private");
+        fails(504,"weather_unavailable",()->lookup(data,ID)); logged(ID,"Local label",200,"timeout");
+        bodyFailure=null;
         for (String[] bad : new String[][]{{"4294967295","1"},{"4294967295","\"4294967295\""},{"255,","256,"},{"255,","2.5,"},{"255,","\"1\","},
               {"255,","true,"},{"100,","101,"},{"100,","-1,"},{"8640000000000,","8640000000001,"},{"8640000000000,","0,"},
               {"65535,","65536,"},{"65535,","null,"},{"\"été\"","4"},{"été","\u00a0"},{"été","\\u0085"},{"été","\\u200e"},
               {"Fixture town",""},{"Fixture town",new String(new char[257]).replace('\0','a')},{"été","\\x61"}, {"\"temp\":255,",""}}) {
-            raw(OBS.replace(bad[0],bad[1])); fails(502,"weather_unavailable",()->data.current(ID)); check(last.disconnected,"invalid response cleanup");
+            raw(OBS.replace(bad[0],bad[1])); fails(502,"weather_unavailable",()->lookup(data,ID)); check(last.disconnected,"invalid response cleanup");
+            logged(ID,"Local label",200,bad[1].equals("1") ? "wrong-city" : bad[1].equals("\\x61") ? "invalid-json" : "invalid-data");
         }
         for (String bad : new String[]{"{",OBS+"{}",OBS.replace("\"temp\"","'temp'"),OBS.replace("255,","0255,")}) {
-            raw(bad); fails(502,"weather_unavailable",()->data.current(ID));
+            raw(bad); fails(502,"weather_unavailable",()->lookup(data,ID)); logged(ID,"Local label",200,"invalid-json");
         }
-        raw(OBS); body[OBS.indexOf("Fixture town")]=(byte)0xff; fails(502,"weather_unavailable",()->data.current(ID));
-        raw(OBS); for (int bad : new int[]{204,301,302,307,404,500}) {
-            status=bad; fails(502,"weather_unavailable",()->data.current(ID)); check(!last.read && last.disconnected,"status before body");
+        raw(OBS); body[OBS.indexOf("Fixture town")]=(byte)0xff; fails(502,"weather_unavailable",()->lookup(data,ID));
+        logged(ID,"Local label",200,"invalid-json");
+        raw(OBS); for (int bad : new int[]{204,301,302,307,401,404,407,500}) {
+            status=bad; fails(502,"weather_unavailable",()->lookup(data,ID)); check(!last.read && last.disconnected,"status before body");
+            logged(ID,"Local label",status,bad>=300 && bad<400 ? "redirect" : "http");
         }
-        status=200; advertised=16385; fails(502,"weather_unavailable",()->data.current(ID)); check(!last.read,"oversized header must not read body");
+        status=200; advertised=16385; fails(502,"weather_unavailable",()->lookup(data,ID)); check(!last.read,"oversized header must not read body"); logged(ID,"Local label",200,"oversize");
         advertised=-1; byte[] original=body; body=Arrays.copyOf(body,16384); Arrays.fill(body,original.length,body.length,(byte)' ');
-        check(data.current(ID).length()==7,"exact body size limit");
-        body=Arrays.copyOf(body,16385); body[16384]=' '; fails(502,"weather_unavailable",()->data.current(ID));
-        timeout=true; fails(504,"weather_unavailable",()->data.current(ID)); check(last.disconnected,"timeout cleanup");
+        check(lookup(data,ID).length()==7,"exact body size limit");
+        body=Arrays.copyOf(body,16385); body[16384]=' '; fails(502,"weather_unavailable",()->lookup(data,ID));
+        logged(ID,"Local label",200,"oversize");
+        timeout=true; fails(504,"weather_unavailable",()->lookup(data,ID)); check(last.disconnected,"timeout cleanup");
+        logged(ID,"Local label",0,"timeout");
         timeout=false; slowHeaders=true; raw(OBS); long begin=System.nanoTime();
-        fails(504,"weather_unavailable",()->data.current(ID));
+        fails(504,"weather_unavailable",()->lookup(data,ID));
+        logged(ID,"Local label",0,"timeout"); check(log.getLong("ms")>=7800,"missing elapsed lookup duration");
         check(System.nanoTime()-begin<9500000000L && last.disconnected && !last.read,"8-second total deadline, even before headers finish");
     }
     public static void main(String[] args) throws Exception {

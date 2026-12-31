@@ -5,18 +5,19 @@ import { directLocalRequest } from './studio-settings.js';
 const publicDir = new URL('../public/', import.meta.url);
 const packDir = new URL('../resources/factory-pack/', import.meta.url);
 const originalsDir = new URL('../resources/originals/', import.meta.url);
-const originalPreview = /^(?:magnetic-sand|spiral-comet|prism-tide|neon-relay|snow-globe-at-midnight|pocket-loom|lighthouse-keeper)\/(?:poster|motion)\.webp$/;
+const originalPreview = /^(?:magnetic-sand|spiral-comet|prism-tide|neon-relay|snow-globe-at-midnight|pocket-loom|lighthouse-keeper|droplight)\/(?:poster|motion)\.webp$/;
 // Do not turn this into a general static directory mount. Nothing outside this
 // list, not even another file copied into public/, is a release web resource.
 const pages = new Set([
-  'studio.html', 'studio.css', 'studio-factory.css', 'studio.js', 'scene-engine.js',
+  'studio.html', 'studio.css', 'studio-factory.css', 'studio.js', 'local-logs.js', 'hosted-logs.js', 'scene-engine.js',
   'bloom-cube.js', 'studio-preview.js', 'studio-control.js', 'studio-device.js', 'studio-settings.js', 'studio-factory.js','voxel-expression.js',
   'platform-help.js', 'platform-guide-content.js', 'studio-weather.js',
-  'studio-play.js', 'studio-originals.js', 'setup-wizard.js', 'lumatess-mark.svg', 'factory-cube-outline.svg',
+  'studio-play.js', 'studio-originals.js', 'setup-wizard.js', 'setup-waterfall.js', 'studio-completion.js', 'mode-log-fields.js', 'lumatess-mark.svg', 'factory-cube-outline.svg',
 ]);
+for (const color of ['white','yellow','blue','orange','purple']) pages.add(`setup/${color}.webp`);
 // Hosted-only: these files are media, never general public pages.
 const presetMedia = new Set();
-for (const slug of 'lifting motion sand-min sand analog digital rotation glow illusion block ripple soundtrack sparks color-spectrum spectrum column heartbeat seesaw box'.split(' ')) {
+for (const slug of 'lifting motion sand-min sand analog digital rotation glow illusion block ripple soundtrack sound-terrain shockwave sparks color-spectrum spectrum column heartbeat seesaw box'.split(' ')) {
   for (const ext of ['png','webp']) presetMedia.add(`/preset-previews/${slug}.${ext}`);
 }
 const mime = {html:'text/html; charset=utf-8', css:'text/css; charset=utf-8', js:'text/javascript; charset=utf-8',

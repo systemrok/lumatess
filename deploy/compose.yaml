@@ -8,6 +8,8 @@ services:
     environment:
       PORT: 5177
       LUMATESS_HOST: 0.0.0.0
+      # Browser-facing origin of the loopback-published port, not the container's bridge address.
+      LUMATESS_PUBLIC_ORIGIN: http://127.0.0.1:5177
       LUMATESS_MODEL_HTTP_BASE: ${LUMATESS_MODEL_HTTP_BASE:-}
       LUMATESS_MODEL_URL: ${LUMATESS_MODEL_URL:-}
       LUMATESS_MODEL: ${LUMATESS_MODEL:-}

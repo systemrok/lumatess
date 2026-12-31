@@ -101,6 +101,11 @@ def main():
                     if path in ('/api/light','/api/off'):
                         cmd=route.request.post_data_json;assert cmd['ip']=='192.0.2.15'
                         light_commands.append((path,cmd));route.fulfill(json={'ok':True,'ack':{'present':True,'code':0},'responseHex':'00 00 10 00 0d 0a'});return
+                    if path == '/api/rename':
+                        assert route.request.method=='POST'
+                        assert route.request.post_data_json=={'ip':'192.0.2.15','expectedMac':'02:00:00:00:00:15','name':'QA Office'}
+                        route.fulfill(json={'ok':True,'verified':True,'device':{'ipAddress':'192.0.2.15','name':'QA Office',
+                            'firmwareVersionLabel':'2.10','macAddress':'02:00:00:00:00:15'}});return
                     if path == '/api/probe':
                         command=route.request.post_data_json
                         assert command['ip']=='192.0.2.15'
@@ -225,9 +230,11 @@ def main():
                 expect(item.locator('.saved-device-meta')).to_have_text(re.compile(r'192\.0\.2\.15.*Firmware v\.\s*2\.10.*02:00:00:00:00:15'))
                 expect(dev).not_to_contain_text(re.compile(r'\btarget\b|Installed FW|Save name',re.I))
                 item.locator('input').fill('Wrong name');item.locator('.saved-device-cancel').click();expect(item.locator('input')).to_have_value('QA cube')
-                item.locator('input').fill('QA Office');item.locator('button').filter(has_text='✓').click()
+                item.locator('input').fill('QA Office')
+                page.once('dialog',lambda d:d.accept() if d.type=='confirm' and 'QA Office' in d.message else d.dismiss())
+                item.locator('button').filter(has_text='✓').click()
                 expect(item.locator('button').filter(has_text='✓')).to_be_hidden()
-                page.wait_for_function("""() => JSON.parse(localStorage.getItem('tittleSavedDevices') || '[]').some(d=>d.name==='QA Office' && d.customName===true)""")
+                page.wait_for_function("""() => JSON.parse(localStorage.getItem('tittleSavedDevices') || '[]').some(d=>d.name==='QA Office' && !d.customName)""")
                 records=page.request.get(base+'/api/saved-tittles').json()['tittles'];assert any(d['ipAddress']=='192.0.2.15' and d['name']=='QA Office' for d in records)
                 assert [r[0] for r in device_commands]==['/api/probe']
                 footer=page.get_by_role('contentinfo'); github=footer.get_by_role('link',name='GitHub',exact=True)

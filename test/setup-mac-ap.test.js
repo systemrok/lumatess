@@ -69,9 +69,10 @@ function flow(f=fixture()) {
     send:()=>api.runAP({ssid:'fixture-target',password:'fixture-secret',signal:c.signal,onStage:s=>f.onStage?.(s)})};
 }
 const refused={message:'Tittle AP setup could not be completed.'};
+const candidate = {ip:'10.1.2.42',mac:'02:11:22:33:44:55',name:'Cube'};
 test('one fixture credential write and one final write, both source-bound; no OS call receives credentials',async()=>{
   const h=flow(); assert.deepEqual(await h.check(),{ready:true});
-  assert.deepEqual(await h.send(),{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'confirmed'});
+  assert.deepEqual(await h.send(),{...candidate,completion:'confirmed'});
   assert.deepEqual(h.writes.map(b=>b[1]),[7,9]);
   assert.deepEqual(h.connects.map(o=>[o.localAddress,o.host,o.port]),[[local,ap,9999],[local,ap,9999]]);
   assert.deepEqual(h.listens.map(o=>[o.host,o.port]),[[local,9999]]);
@@ -100,7 +101,7 @@ test('Wi-Fi change after connect or in the final pre-send stage blocks credentia
 test('VPN route taking over while final socket connects prevents FIN; never replays credentials',async()=>{
   const h=flow();assert.deepEqual(await h.check(),{ready:true});
   h.f.onConnect=n=>{if(n===2) h.f.direct=direct.replace(id,'utun0');};
-  assert.deepEqual(await h.send(),{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'unconfirmed'});assert.deepEqual(h.writes.map(b=>b[1]),[7]);assert.equal(h.connects.length,2);
+  assert.deepEqual(await h.send(),{...candidate,completion:'unconfirmed'});assert.deepEqual(h.writes.map(b=>b[1]),[7]);assert.equal(h.connects.length,2);
   assert.ok(h.server.closed && h.sockets.every(s=>s.destroyed));
 });
 
@@ -153,7 +154,7 @@ test('a socket losing its bound endpoint during the metadata read cannot write',
     const h=flow();assert.deepEqual(await h.check(),{ready:true});
     h.f.onConnect=n=>{if(n===which)h.f.onRoute=()=>{h.sockets.at(-1).localAddress=undefined;};};
     if(which===1) await assert.rejects(h.send(),refused);
-    else assert.deepEqual(await h.send(),{ip:'10.1.2.42',mac:'02:11:22:33:44:55',completion:'unconfirmed'});
+    else assert.deepEqual(await h.send(),{...candidate,completion:'unconfirmed'});
     assert.deepEqual(h.writes.map(b=>b[1]),which===1?[]:[7]);
   }
 });

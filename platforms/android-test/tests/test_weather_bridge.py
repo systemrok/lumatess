@@ -6,6 +6,20 @@ SRC = Path(__file__).resolve().parents[1] / 'src/local/lumatess/preview'
 
 
 class WeatherBridge(unittest.TestCase):
+    def test_tls_exception_is_private_to_weather_and_has_no_ambient_credentials(self):
+        weather = (SRC/'WeatherData.java').read_text('utf-8')
+        # Android's HttpsURLConnection consults the app-wide Authenticator on a challenge.
+        # There is no per-request override on the supported Android API.
+        for source in SRC.rglob('*.java'):
+            text = source.read_text('utf-8')
+            self.assertNotRegex(text, r'(?:Authenticator|CookieHandler|SSLContext)\s*\.\s*setDefault\s*\(')
+            self.assertNotRegex(text, r'\bset(?:DefaultHostnameVerifier|DefaultSSLSocketFactory|HostnameVerifier)\s*\(')
+            if source != SRC/'WeatherData.java':
+                self.assertNotRegex(text, r'\b(?:setSSLSocketFactory|checkServerTrusted)\s*\(')
+        self.assertEqual(weather.count('.setSSLSocketFactory('),1)
+        self.assertIn('tls.init(new KeyManager[0]',weather)
+        self.assertRegex(weather, r'checkServerTrusted\([^)]*\)\s*\{\s*(?:/\*[^*]*\*/)?\s*\}')
+
     def test_native_sender(self):
         import os
         import subprocess
@@ -13,7 +27,7 @@ class WeatherBridge(unittest.TestCase):
         self.assertTrue((SRC/'WeatherSender.java').is_file(), 'Missing native Weather sender')
         with tempfile.TemporaryDirectory(dir=os.getenv('TMPDIR')) as output:
             sources = ['CachedModes', 'ModeSocket', 'AnalogClockTrace', 'TittlePackets',
-                       'ControlTarget', 'TittleStatus', 'WeatherSender']
+                       'ControlTarget', 'TittleStatus', 'NeighborProof', 'WeatherSender']
             subprocess.run(['javac', '--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-d', output,
                 *(SRC/(name+'.java') for name in sources), Path(__file__).with_name('TittleStatusTest.java'),
                 Path(__file__).with_name('WeatherSenderTest.java')], check=True)
@@ -25,9 +39,9 @@ class WeatherBridge(unittest.TestCase):
         start = studio.split('private JSONObject startWeather(', 1)[1].split('\n    }', 1)[0]
         for field in ('"ip"', '"selection"', '"cityId"', '"brightness"', '"unit"'):
             self.assertIn(field, start)
-        self.assertLess(start.index('modes.requireSelection('), start.index('weather.current(cityId)'))
-        self.assertLess(start.index('current.check()'), start.index('weather.current(cityId)'))
-        self.assertLess(start.index('weather.current(cityId)'), start.index('WeatherSender.send('))
+        self.assertLess(start.index('modes.requireSelection('), start.index('weather.current(cityId,receipt.weatherLog)'))
+        self.assertLess(start.index('current.check()'), start.index('weather.current(cityId,receipt.weatherLog)'))
+        self.assertLess(start.index('weather.current(cityId,receipt.weatherLog)'), start.index('WeatherSender.send('))
         self.assertIn('ControlTarget.verify(', start)
         self.assertIn('epoch!=discoveryEpoch', start)
         self.assertIn('closed', start)
@@ -37,6 +51,7 @@ class WeatherBridge(unittest.TestCase):
         self.assertIn('"observation",observation', start)
         self.assertIn('cancelWeather(int id)', studio)
         self.assertIn('WeatherData.Failure', studio)
+        self.assertIn('receipt.weatherLog!=null ? "Weather operation not confirmed."',studio)
         self.assertNotIn('WeatherSender', (SRC/'LanServer.java').read_text('utf-8'))
 
     def test_bridge_typechecks_against_android_sdk(self):
@@ -69,7 +84,9 @@ class WeatherBridge(unittest.TestCase):
         self.assertIn('"studio/weather/cities"', read)
         self.assertIn('"studio/weather/current"', read)
         self.assertIn('weather.cities(', read)
-        self.assertIn('weather.current(', read)
+        self.assertIn('weather.current(weatherInteger(b,"id",1,0xffffffffL),receipt.weatherLog)', read)
+        self.assertIn('reply(id,result,receipt.metadata())',studio)
+        self.assertIn('JSONObject info=weatherLog!=null?weatherLog:logPlayback()',studio)
         self.assertIn('new WeatherData(host.getAssets()::open)', studio)
         for name in ('studio/weather/cities', 'studio/weather/current'):
             block = read.split('"'+name+'"', 1)[1].split('\n        }', 1)[0]

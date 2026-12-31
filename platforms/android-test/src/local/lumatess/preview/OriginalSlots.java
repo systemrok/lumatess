@@ -13,10 +13,16 @@ import static java.nio.file.StandardOpenOption.*;
 
 /** App-private Original upload receipts; never a readback of Tittle storage. */
 final class OriginalSlots {
+    static final class IdentityConflict extends IOException {
+        IdentityConflict(){super("Tittle address or identity changed. Nothing sent.");}
+    }
+
+    // The original format uses 0 and 1. Older readers reject 2, never trust it.
+    private enum State { CONFIRMED, PENDING, UNVERIFIED }
     private static final int BASE=0x4c4f0001;
     // Desktop studio-slots.js lanes are permanent. Nulls are retired, not spare slots.
     private static final List<String> LANES=Arrays.asList("magnetic-sand","spiral-comet","prism-tide","neon-relay",
-        "snow-globe-at-midnight",null,null,null,"pocket-loom","lighthouse-keeper");
+        "snow-globe-at-midnight",null,null,null,"pocket-loom","lighthouse-keeper","droplight");
     // The app has one process. All managers (including path aliases) share this lock;
     // no manager caches disk state. No device I/O takes place inside a ledger operation.
     private static final Object LOCK=new Object();
@@ -46,7 +52,18 @@ final class OriginalSlots {
         if(factoryIds==null || factoryIds.isEmpty())throw new IOException("Missing verified Factory inventory.");
         for(Integer item:factoryIds)if(item==null || item<=0 || item==id)throw new IOException("Invalid or conflicting Factory ID.");
     }
-    Plan prepare(String ip,String mac,String slug,String sha256,Set<Integer> factoryIds)throws IOException {
+    // Read only on a matching live probe. No slot reservation, device lookup or ledger write.
+    String confirmedSlug(String ip,String mac,long id,int version,java.util.function.BiPredicate<String,String> matches)throws IOException {
+        if(!privateIp(ip) || !validMac(mac) || id<BASE || id>=BASE+LANES.size())return null;
+        String slug=LANES.get((int)(id-BASE));
+        if(slug==null)return null;
+        synchronized(LOCK){
+            Row row=load().rows.get(ip+":"+slug);
+            return row!=null && row.state==State.CONFIRMED && row.version==version && row.mac.equalsIgnoreCase(mac)
+                && matches.test(slug,row.sha) ? slug : null;
+        }
+    }
+    Plan prepare(String ip,String mac,String slug,int version,String sha256,Set<Integer> factoryIds)throws IOException {
         if(!privateIp(ip) || !validMac(mac) || sha256==null || !sha256.matches("[a-f0-9]{64}"))throw new IOException("Invalid Original identity or digest.");
         int id=slot(slug);checkFactory(factoryIds,id);
         synchronized(LOCK){
@@ -54,16 +71,17 @@ final class OriginalSlots {
             String canonicalMac=mac.toLowerCase(Locale.ROOT);
             Row old=null;
             for(Row row:snapshot.rows.values()){
-                if(row.ip.equals(ip)!=row.mac.equals(canonicalMac))throw new IOException("Tittle address or identity changed. Nothing sent.");
-                if(!row.ip.equals(ip))continue;
-                if(row.pending)throw new IOException("A previous Original may have changed this Tittle. Reconcile offline.");
-                if(row.slug.equals(slug))old=row;
+                if(row.ip.equals(ip)!=row.mac.equals(canonicalMac))throw new IdentityConflict();
+                if(row.ip.equals(ip) && row.slug.equals(slug))old=row;
             }
-            boolean known=old!=null && old.sha.equals(sha256);
-            int version=old==null?1:old.version+(known?0:1);
-            if(version>255)throw new IOException("Original version exhausted; no wrap allowed.");
-            Row pending=new Row(ip,canonicalMac,slug,sha256,version,UUID.randomUUID(),true);
-            return new Plan(id,known,pending,snapshot.hash,factoryIds);
+            if(version<1 || version>255)throw new IOException("Invalid published animation version. Nothing sent.");
+            boolean sameVersion=old!=null && old.version==version;
+            if(sameVersion && !old.sha.equals(sha256))
+                throw new IOException("This animation version conflicts with an existing record. Nothing sent.");
+            boolean known=sameVersion && old.state==State.CONFIRMED;
+            Row pending=new Row(ip,canonicalMac,slug,sha256,version,UUID.randomUUID(),State.PENDING);
+            return new Plan(id,known,pending,snapshot.hash,factoryIds,
+                sameVersion && old.state!=State.PENDING?old.operation.toString():null);
         }
     }
 
@@ -73,11 +91,13 @@ final class OriginalSlots {
     final class Plan {
         final int id,version;
         final boolean known;
+        final String brightnessKey,previousKey;
         private final Row row;
         private final byte[] snapshot;
         private final Set<Integer> factory;
         private Phase phase=Phase.PREPARED;
-        private Plan(int id,boolean known,Row row,byte[] snapshot,Set<Integer> factory){
+        private Plan(int id,boolean known,Row row,byte[] snapshot,Set<Integer> factory,String previousKey){
+            this.previousKey=previousKey;this.brightnessKey=row.operation.toString();
             this.id=id;this.version=row.version;this.known=known;this.row=row;this.snapshot=snapshot;this.factory=factory;
         }
         private void requirePrepared()throws IOException {if(phase!=Phase.PREPARED)throw stale();}
@@ -86,6 +106,9 @@ final class OriginalSlots {
             Snapshot now=load();if(!Arrays.equals(now.hash,snapshot))throw stale();
             return now;
         }
+        void checkAdjustment(String key)throws IOException {
+            synchronized(LOCK){requirePrepared();if(key==null || !key.equals(previousKey))throw stale();current();}
+        }
         void recheck()throws IOException {
             synchronized(LOCK){requirePrepared();if(!known)throw new IOException("No confirmed receipt for cached selection.");current();}
         }
@@ -93,16 +116,36 @@ final class OriginalSlots {
             synchronized(LOCK){
                 requirePrepared();phase=Phase.SPENT;
                 Snapshot now=current();
+                // The sender holds exclusive access. Preserve v1's single pending row per
+                // Tittle and retain any interrupted sibling's identity and digest as unverified.
+                for(Map.Entry<String,Row> entry:now.rows.entrySet()){
+                    Row prior=entry.getValue();
+                    if(prior.state==State.PENDING && prior.ip.equals(row.ip) && !prior.slug.equals(row.slug))
+                        entry.setValue(prior.withState(State.UNVERIFIED));
+                }
                 now.rows.put(row.key(),row);save(now);phase=Phase.PENDING;
             }
         }
-        void complete()throws IOException {
+        void complete()throws IOException { finish(State.CONFIRMED); }
+        void reserveCache()throws IOException {
+            if(known)throw stale();
+            finish(State.UNVERIFIED);
+        }
+        private Snapshot pendingSnapshot()throws IOException {
+            checkFactory(factory,id);
+            Snapshot now=load();Row r=now.rows.get(row.key());
+            if(r==null || r.state!=State.PENDING || !r.operation.equals(row.operation) || r.version!=version
+                || !r.sha.equals(row.sha) || !r.mac.equals(row.mac))throw stale();
+            return now;
+        }
+        void recheckPending()throws IOException {
+            synchronized(LOCK){if(phase!=Phase.PENDING)throw stale();pendingSnapshot();}
+        }
+        private void finish(State state)throws IOException {
             synchronized(LOCK){
                 if(phase!=Phase.PENDING)throw stale();phase=Phase.SPENT;
-                checkFactory(factory,id);
-                Snapshot now=load();Row r=now.rows.get(row.key());
-                if(r==null || !r.pending || !r.operation.equals(row.operation) || r.version!=version || !r.sha.equals(row.sha) || !r.mac.equals(row.mac))throw stale();
-                now.rows.put(row.key(),new Row(r.ip,r.mac,r.slug,r.sha,r.version,r.operation,false));save(now);
+                Snapshot now=pendingSnapshot();
+                now.rows.put(row.key(),row.withState(state));save(now);
             }
         }
     }
@@ -111,20 +154,21 @@ final class OriginalSlots {
         final String ip,mac,slug,sha;
         final int version;
         final UUID operation;
-        final boolean pending;
-        Row(String ip,String mac,String slug,String sha,int version,UUID operation,boolean pending){
-            this.ip=ip;this.mac=mac;this.slug=slug;this.sha=sha;this.version=version;this.operation=operation;this.pending=pending;
+        final State state;
+        Row(String ip,String mac,String slug,String sha,int version,UUID operation,State state){
+            this.ip=ip;this.mac=mac;this.slug=slug;this.sha=sha;this.version=version;this.operation=operation;this.state=state;
         }
         String key(){return ip+":"+slug;}
+        Row withState(State next){return new Row(ip,mac,slug,sha,version,operation,next);}
         void write(DataOutputStream out)throws IOException {
             out.writeUTF(ip);out.writeUTF(mac);out.writeUTF(slug);out.writeInt(slot(slug));out.writeUTF(sha);
-            out.writeByte(version);out.writeLong(operation.getMostSignificantBits());out.writeLong(operation.getLeastSignificantBits());out.writeByte(pending?1:0);
+            out.writeByte(version);out.writeLong(operation.getMostSignificantBits());out.writeLong(operation.getLeastSignificantBits());out.writeByte(state==State.CONFIRMED?0:state==State.PENDING?1:2);
         }
         static Row read(DataInputStream in)throws IOException {
             String ip=in.readUTF(),mac=in.readUTF(),slug=in.readUTF();int id=in.readInt();String sha=in.readUTF();
             int version=in.readUnsignedByte();UUID op=new UUID(in.readLong(),in.readLong());int state=in.readUnsignedByte();
-            if(!privateIp(ip) || !validMac(mac) || !mac.equals(mac.toLowerCase(Locale.ROOT)) || id!=slot(slug) || !sha.matches("[0-9a-f]{64}") || version==0 || state>1 || op.version()!=4 || op.variant()!=2)throw invalid();
-            return new Row(ip,mac,slug,sha,version,op,state==1);
+            if(!privateIp(ip) || !validMac(mac) || !mac.equals(mac.toLowerCase(Locale.ROOT)) || id!=slot(slug) || !sha.matches("[0-9a-f]{64}") || version==0 || state>2 || op.version()!=4 || op.variant()!=2)throw invalid();
+            return new Row(ip,mac,slug,sha,version,op,state==0?State.CONFIRMED:state==1?State.PENDING:State.UNVERIFIED);
         }
     }
     private static final class Snapshot {
@@ -161,7 +205,7 @@ final class OriginalSlots {
         for(int i=0;i<count;i++){
             Row r=Row.read(in);String ip=byMac.put(r.mac,r.ip),mac=byIp.put(r.ip,r.mac);
             if((ip!=null && !ip.equals(r.ip)) || (mac!=null && !mac.equals(r.mac)) || !operations.add(r.operation) ||
-                (r.pending && !pending.add(r.ip)) || snap.rows.put(r.key(),r)!=null)throw invalid();
+                (r.state==State.PENDING && !pending.add(r.ip)) || snap.rows.put(r.key(),r)!=null)throw invalid();
         }
         if(in.read()!=-1)throw invalid();return snap;
     }

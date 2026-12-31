@@ -9,11 +9,11 @@ test('setup copy, edition guides, and gallery metadata use the product name', as
   const native='platforms/android-test/src/local/lumatess/preview/';
   for(const path of ['app/public/setup-wizard.js', 'app/public/platform-guide-content.js',
     'docs/platform-help.md','platforms/android-test/studio/setup-help.html',
-    ...['ApSetupActivity.java','ApProvision.java','ApNetworkCheck.java'].map(n=>native+n),
+    ...['ApSetupActivity.java','ApProvision.java','ApNetworkCheck.java','SmartSetupActivity.java','SmartProvision.java'].map(n=>native+n),
     'app/resources/factory-pack/manifest.json','app/resources/originals/manifest.json']){
     assert.doesNotMatch(await read(path),obsolete,path);
   }
   const w=await read('app/public/setup-wizard.js');
-  assert.ok(w.includes('Set up a Tittle') && w.includes('No Tittle found on home Wi-Fi.'));
-  assert.ok(w.includes('Tittle joined Wi-Fi; setup complete.') && w.includes('Tittle joined Wi-Fi; setup completion not confirmed.'));
+  assert.ok(w.includes('Set up a new Tittle') && w.includes('We couldn’t verify your Tittle on your home network.'));
+  assert.ok(w.includes('Setup complete') && w.includes('Your Tittle didn’t confirm the final step.'));
 });

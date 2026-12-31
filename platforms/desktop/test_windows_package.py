@@ -17,16 +17,22 @@ class WindowsPackage(unittest.TestCase):
         files=build_windows.common_sources()
         self.assertIn('app/public/bloom-cube.js',files)
         self.assertIn('app/public/studio-preview.js',files)
+        self.assertIn('app/public/setup-waterfall.js',files)
+        for name in ('white','yellow','blue','orange','purple'):
+            self.assertIn(f'app/public/setup/{name}.webp',files)
+        self.assertIn('app/public/local-logs.js',files)
+        self.assertIn('app/public/mode-log-fields.js',files)
 
     def test_runtime_manifest_preserves_shared_build_number(self):
         package=json.loads((build_windows.ROOT/'package.json').read_bytes())
         manifest=build_windows.runtime_manifest(package)
-        self.assertEqual((manifest['version'],manifest['buildNumber']),('1.0.0-beta.2',47))
+        self.assertEqual((manifest['version'],manifest['buildNumber']),('1.0.0',118))
         self.assertEqual(manifest['main'],'platforms/desktop/main.cjs')
 
     def test_desktop_weather_runtime_closure(self):
         inventory=set(build_windows.sources())  # macOS stages the same runtime list
-        expected={'app/public/studio-weather.js','app/src/studio-weather.js','app/resources/weather/cities.gz'}
+        expected={'app/public/studio-weather.js','app/src/studio-weather.js','app/src/weather-directory.js','app/resources/weather/cities.idx'}
+        self.assertNotIn('app/resources/weather/cities.gz',inventory)
         self.assertFalse(expected-inventory, sorted(expected-inventory))
 
     def test_versions_agree_across_archive_launcher_and_manifest(self):

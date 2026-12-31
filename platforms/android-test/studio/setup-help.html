@@ -1,10 +1,55 @@
 <div class="action-row">
   <button type="button" id="setup-help-open" aria-haspopup="dialog" aria-controls="setup-help">Set up a new Tittle</button>
 </div>
-<dialog id="setup-help" class="tool-card" aria-labelledby="setup-help-title" style="width:min(32rem,calc(100% - 2rem));color:var(--fg)">
+<style>
+  #setup-help {
+    width:min(29rem,94vw);max-width:94vw;max-height:94vh;max-height:94dvh;
+    overflow:auto;overscroll-behavior:contain;padding:clamp(14px,4.5vw,22px);
+    border-radius:20px;background:var(--bg);color:var(--fg);
+  }
+  #setup-help::backdrop { background:#03080bc9; }
+  #setup-help .setup-label { color:var(--accent);font-weight:600; }
+  #setup-help h2 { font-size:26px;line-height:1.16;letter-spacing:-.03em;margin:8px 0 14px;outline:none; }
+  #setup-help p { margin:0;font-size:14px; }
+  #setup-help .setup-options { display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:1fr;gap:12px; }
+  #setup-help button { width:100%;min-width:0;min-height:46px;border-radius:12px;white-space:normal;overflow-wrap:anywhere; }
+  #setup-help .setup-option:not([hidden]) {
+    display:grid;grid-template-columns:24% minmax(0,1fr) auto;grid-template-rows:auto auto;
+    align-items:end;gap:2px 12px;padding:14px;text-align:left;background:var(--paper);font-size:16px;
+  }
+  #setup-help #setup-smart-native { border-color:#6fb8ac;background:#182d30;color:var(--accent); }
+  #setup-help .setup-option br { display:none; }
+  #setup-help .setup-option small { grid-area:2/2;align-self:start;font-size:14px;font-weight:400;color:#bfcccf; }
+  #setup-help .setup-cue { grid-area:1/1/3/2;align-self:center;min-width:0;width:100%;aspect-ratio:381/334; }
+  #setup-help .setup-waterfall { margin:0; }
+  #setup-help .setup-chevron { grid-area:1/3/3/4;align-self:center;font-size:24px;line-height:1; }
+  #setup-help .setup-hint { margin-top:12px;text-align:center;color:var(--mut); }
+  #setup-help #setup-help-close { margin-top:18px;background:transparent;border-color:transparent;color:var(--mut);font-size:15px; }
+  #setup-help button:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+  @media (max-width:360px), (max-height:420px) {
+    #setup-help { padding:12px; }
+    #setup-help h2 { margin:4px 0 10px;font-size:23px; }
+    #setup-help .setup-options { gap:8px; }
+    #setup-help .setup-option:not([hidden]) { padding:9px;column-gap:8px; }
+    #setup-help #setup-help-close { margin-top:6px; }
+  }
+</style>
+<dialog id="setup-help" class="tool-card" aria-labelledby="setup-help-title">
+  <p class="setup-label">Settings</p>
   <h2 id="setup-help-title" tabindex="-1" autofocus>Set up a new Tittle</h2>
-  <p>In standalone mode, try AP setup on this phone. The following screens explain how to join Tittle-AP and checks the network before asking for your home Wi-Fi details. </p>
-  <button type="button" id="setup-ap-native" hidden>Open Android AP setup</button>
-  <p>Already on home Wi-Fi? In Settings, choose <strong>Discover</strong> to find devices, then choose which Tittle to use.</p>
-  <div class="action-row"><button type="button" id="setup-help-close">Close</button></div>
+  <p id="setup-hosted">Use standalone mode to set up Wi-Fi.</p>
+  <div class="setup-options">
+    <button type="button" class="setup-option" aria-describedby="smart-method smart-cue" aria-label="Smart setup" id="setup-smart-native" hidden>Smart setup<br>
+      <small id="smart-method">Use your home Wi-Fi.</small>
+      <span class="setup-cue" id="smart-cue" data-color="white" role="img" aria-label="White waterfall animation"></span>
+      <span class="setup-chevron" aria-hidden="true">›</span>
+    </button>
+    <button type="button" class="setup-option" aria-describedby="ap-method ap-cue" aria-label="AP setup" id="setup-ap-native" hidden>AP setup<br>
+      <small id="ap-method">Connect directly to your Tittle’s hotspot.</small>
+      <span class="setup-cue" id="ap-cue" data-color="yellow" role="img" aria-label="Yellow waterfall animation"></span>
+      <span class="setup-chevron" aria-hidden="true">›</span>
+    </button>
+  </div>
+  <p class="setup-hint">Already on your network? Use Discover in Settings.</p>
+  <button type="button" id="setup-help-close">Close</button>
 </dialog>
