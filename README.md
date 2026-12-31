@@ -29,13 +29,11 @@ Lumatess is an open source app for the [Tittle light](https://www.instagram.com/
 - Tittle online weather service no longer functions correctly, so the weather conditions only update once when the mode is changed.
 - Tittle firmware 2.5 does not support weather temperatures in Fahrenheit. Newer firmware 2.10 supports both Celsius and Fahrenheit. 
 - Lumatess does not currently support Tittle firmware upgrades.
-- Desktop setup supports AP and Smart setup. Standalone Android supports AP setup only.
 - The Windows launcher is not publisher-signed. The Mac app is ad-hoc signed, and the Android APK uses the project’s Android signing key.
 - Lumatess requests network and location permissions that are necessary to setup the Tittle on wi-fi. Lumatess only stores your configuration locally and does not store or share any other information.
 
 ## Future development plans
 
-- Android support for smart setup
 - Creating your own animations using an AI model, including new music visualizers
 - Playlists
 - A workaround to enable live weather updates
